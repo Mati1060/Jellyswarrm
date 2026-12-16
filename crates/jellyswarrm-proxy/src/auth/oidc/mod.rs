@@ -78,7 +78,27 @@ pub(crate) struct VerifiedIdentity {
     pub(crate) subject: String,
     pub(crate) username: String,
     pub(crate) roles: Vec<String>,
+    /// A profile picture URL, when the provider sends one.
+    pub(crate) picture: Option<String>,
 }
+
+/// A downloaded profile picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub(crate) content_type: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Larger pictures are not copied to the servers.
+const MAX_PICTURE_BYTES: usize = 5 * 1024 * 1024;
+/// The image types Jellyfin stores as profile pictures.
+const PICTURE_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+];
 
 #[derive(Deserialize)]
 struct TokenResponse {
@@ -300,12 +320,20 @@ impl OidcProvider {
         let username = username_from_claims(&claims, &self.config.username_claim)
             .ok_or_else(|| OidcError::InvalidIdToken("no username".into()))?;
         let roles = roles_from_claims(&claims, &self.config.roles_claim);
+        let picture = Some(self.config.picture_claim.trim())
+            .filter(|claim| !claim.is_empty())
+            .and_then(|claim| claims.get(claim))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .map(String::from);
         debug!(%username, ?roles, "OIDC sign-in verified");
         Ok(VerifiedIdentity {
             issuer: metadata.issuer.clone(),
             subject,
             username,
             roles,
+            picture,
         })
     }
 
@@ -405,6 +433,50 @@ impl OidcProvider {
             }
         }
         Ok(claims)
+    }
+
+    /// Download a profile picture. Only images of a type Jellyfin accepts and
+    /// at most 5 MiB are returned.
+    pub(crate) async fn fetch_picture(&self, url: &str) -> Result<Picture, String> {
+        let mut response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| e.to_string())?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(|value| value.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let content_type = match content_type.as_str() {
+            "image/jpg" => "image/jpeg".to_owned(),
+            other if PICTURE_TYPES.contains(&other) => content_type,
+            other => return Err(format!("unsupported picture type {other:?}")),
+        };
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_PICTURE_BYTES as u64)
+        {
+            return Err("the picture is too large".into());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            if bytes.len() + chunk.len() > MAX_PICTURE_BYTES {
+                return Err("the picture is too large".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() {
+            return Err("the picture is empty".into());
+        }
+        Ok(Picture {
+            content_type,
+            bytes,
+        })
     }
 
     async fn userinfo(

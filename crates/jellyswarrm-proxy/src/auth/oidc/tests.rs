@@ -146,7 +146,8 @@ async fn a_signed_id_token_yields_the_username_and_entitlements() {
     test.issue(
         "code-1",
         test.claims(&pending, json!({"preferred_username": "alice"})),
-        json!({"sub": "subject-1", "entitlements": ["jellyfin-users", "jellyfin-admins"]}),
+        json!({"sub": "subject-1", "entitlements": ["jellyfin-users", "jellyfin-admins"],
+               "picture": "https://cdn.example.com/alice.png"}),
     )
     .await;
     let identity = provider
@@ -160,6 +161,7 @@ async fn a_signed_id_token_yields_the_username_and_entitlements() {
             subject: "subject-1".into(),
             username: "alice".into(),
             roles: vec!["jellyfin-users".into(), "jellyfin-admins".into()],
+            picture: Some("https://cdn.example.com/alice.png".into()),
         }
     );
 }
@@ -339,4 +341,41 @@ fn roles_are_read_from_nested_and_escaped_paths() {
     );
     assert!(roles_from_claims(claims, "missing.path").is_empty());
     assert!(roles_from_claims(claims, "").is_empty());
+}
+
+#[tokio::test]
+async fn pictures_must_be_small_images() {
+    let test = TestProvider::start().await;
+    let provider = OidcProvider::with_client(test.config(), reqwest::Client::new());
+    for (route, content_type, body) in [
+        ("/ok.png", "image/png; charset=binary", vec![1u8, 2, 3]),
+        ("/page.html", "text/html", b"<html>".to_vec()),
+        ("/huge.jpg", "image/jpeg", vec![0u8; MAX_PICTURE_BYTES + 1]),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", content_type)
+                    .set_body_bytes(body),
+            )
+            .mount(&test.server)
+            .await;
+    }
+    let base = test.issuer();
+    assert_eq!(
+        provider.fetch_picture(&format!("{base}/ok.png")).await,
+        Ok(Picture {
+            content_type: "image/png".into(),
+            bytes: vec![1, 2, 3]
+        })
+    );
+    assert!(provider
+        .fetch_picture(&format!("{base}/page.html"))
+        .await
+        .is_err());
+    assert!(provider
+        .fetch_picture(&format!("{base}/huge.jpg"))
+        .await
+        .is_err());
 }

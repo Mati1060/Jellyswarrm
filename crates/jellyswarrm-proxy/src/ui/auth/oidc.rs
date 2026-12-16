@@ -119,7 +119,7 @@ pub(crate) async fn callback(
     let messages = messages.success(format!("Successfully logged in as {}", user.username));
 
     if let Some(local) = local.filter(|_| oidc.provider().config().link_backends) {
-        let results = oidc.link_backends(&local, &identity.username).await;
+        let results = oidc.link_backends(&local, &identity).await;
         let linked: Vec<_> = results
             .iter()
             .filter(|(_, link)| *link == BackendLink::Linked)

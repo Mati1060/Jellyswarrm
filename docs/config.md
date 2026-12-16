@@ -89,7 +89,9 @@ With environment variables, use a double underscore for the section, for example
 | `auto_create_users` | `false` | Create a Jellyswarrm user on first sign-in when none has that name. The user gets a random password that nobody knows. |
 | `link_backends` | `true` | Connect the user's existing accounts on every server after sign-in. See below. |
 | `link_by_name` | `true` | When the SSO plugin has no link for the user on a server, use the server account with the same name. The plugin itself does the same. |
+| `apply_plugin_access` | `true` | On servers with the SSO plugin, apply the plugin's role rules (allowed roles, admin roles, library folders per role, Live TV) at each sign-in, as the plugin does. See below. |
 | `create_backend_users` | `false` | Create missing accounts on servers while linking. |
+| `picture_claim` | `picture` | Claim with a profile picture URL. The picture (PNG, JPEG, GIF, WebP or BMP, up to 5 MiB) is set on every connected server at each sign-in. Empty turns this off. |
 | `button_label` | `Sign in with SSO` | Text of the sign-in button. |
 | `disable_password_login` | `false` | Hide the password form. Open `/ui/login?local=1` to show it anyway, so a broken provider can't lock the administrator out. |
 
@@ -105,6 +107,16 @@ With `link_backends`, every server that has administrator credentials in Jellysw
 2. Jellyswarrm starts a Quick Connect request on the server, approves it for that account with the server's administrator account, and saves the resulting token as the user's connection.
 
 No server password is read, needed or changed, so this also works for accounts the SSO plugin created, which can't sign in with a password. Each server needs Quick Connect turned on (Dashboard → General) and the same username claim as Jellyswarrm. Servers that are skipped can still be connected by hand on the Servers page.
+
+### Library access from roles
+
+People who only use Jellyswarrm never sign in to the servers directly, so the SSO plugin never gets to apply its role rules there. With `apply_plugin_access`, Jellyswarrm reads each server's plugin settings for the same provider (matched by `OidEndpoint`, or the only provider configured) and applies them at every sign-in, the same way the plugin would:
+
+- If the plugin's **Roles** are set and the person holds none of them, that server is not connected.
+- With **Enable Authorization**, admin roles set or remove administrator rights (respecting **Preserve Admin Permissions**), and the library folders come from **Enabled Folders**, or from **Folder Role Mapping** when **Enable Folder Roles** is on. Content downloading follows the plugin's setting.
+- Live TV access and management follow the plugin's settings and **Live TV Roles**.
+
+Each server keeps its own mapping, so a role can open different libraries on different servers. Roles are read from Jellyswarrm's `roles_claim`, so set it to the same claim as the plugin's **Role Claim**. Roles compare exactly, including case, as in the plugin. Losing every allowed role stops new connections but doesn't remove one that already exists; the library folders are still reduced to what the remaining roles grant.
 
 ---
 

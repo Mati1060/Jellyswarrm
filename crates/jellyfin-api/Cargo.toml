@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 reqwest = { workspace = true }
 serde = { workspace = true }

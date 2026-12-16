@@ -53,6 +53,7 @@ fn identity(subject: &str, username: &str, roles: &[&str]) -> VerifiedIdentity {
         subject: subject.into(),
         username: username.into(),
         roles: roles.iter().map(|role| role.to_string()).collect(),
+        picture: None,
     }
 }
 
@@ -179,6 +180,17 @@ async fn start_backend(test: &Fixture, plugin_links: Value) -> (MockServer, Serv
         .mount(&backend)
         .await;
     Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex("^/Users/[^/]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "Id": "x", "Policy": {
+                "IsAdministrator": false, "EnableAllFolders": true, "EnabledFolders": [],
+                "EnableLiveTvAccess": true, "AuthenticationProviderId": "p",
+                "PasswordResetProviderId": "r"
+            }
+        })))
+        .mount(&backend)
+        .await;
+    Mock::given(method("GET"))
         .and(path("/QuickConnect/Enabled"))
         .respond_with(ResponseTemplate::new(200).set_body_json(true))
         .mount(&backend)
@@ -229,7 +241,10 @@ async fn backends_are_linked_through_the_sso_plugin_and_quick_connect() {
     .await;
     expect_approval(&backend, "aaaa-bbbb", "alice").await;
 
-    let results = test.sign_in.link_backends(&alice, "alice").await;
+    let results = test
+        .sign_in
+        .link_backends(&alice, &identity("s", "alice", &[]))
+        .await;
     assert_eq!(results, [("media".to_string(), BackendLink::Linked)]);
     let mappings = test.users.list_server_mappings(&alice.id).await.unwrap();
     assert_eq!(mappings.len(), 1);
@@ -241,7 +256,9 @@ async fn backends_are_linked_through_the_sso_plugin_and_quick_connect() {
 
     // A second sign-in leaves the existing connection alone.
     assert_eq!(
-        test.sign_in.link_backends(&alice, "alice").await,
+        test.sign_in
+            .link_backends(&alice, &identity("s", "alice", &[]))
+            .await,
         [("media".to_string(), BackendLink::AlreadyLinked)]
     );
 }
@@ -253,7 +270,9 @@ async fn without_a_plugin_link_the_same_name_is_used_only_when_allowed() {
     let (backend, _) = start_backend(&test, json!({})).await;
     expect_approval(&backend, "namesake-id", "Carol").await;
     assert_eq!(
-        test.sign_in.link_backends(&carol, "carol").await,
+        test.sign_in
+            .link_backends(&carol, &identity("s", "carol", &[]))
+            .await,
         [("media".to_string(), BackendLink::Linked)]
     );
 
@@ -269,7 +288,10 @@ async fn without_a_plugin_link_the_same_name_is_used_only_when_allowed() {
         .unwrap();
     let _backend = start_backend(&strict, json!({})).await;
     assert_eq!(
-        strict.sign_in.link_backends(&carol, "carol").await,
+        strict
+            .sign_in
+            .link_backends(&carol, &identity("s", "carol", &[]))
+            .await,
         [("media".to_string(), BackendLink::NoAccount)]
     );
 }
@@ -283,7 +305,9 @@ async fn servers_without_administrator_credentials_are_skipped() {
         .await
         .unwrap();
     assert_eq!(
-        test.sign_in.link_backends(&dave, "dave").await,
+        test.sign_in
+            .link_backends(&dave, &identity("s", "dave", &[]))
+            .await,
         [("plain".to_string(), BackendLink::NoAdministrator)]
     );
 }
@@ -325,4 +349,83 @@ async fn a_full_sign_in_resolves_the_verified_identity() {
         .unwrap();
     let erin = user(test.sign_in.resolve(&identity).await);
     assert_eq!(erin.original_username, "erin");
+}
+
+const MOVIES: &str = "11111111111111111111111111111111";
+
+#[tokio::test]
+async fn entitlements_set_library_access_and_the_picture_on_each_sign_in() {
+    let provider = TestProvider::start().await;
+    Mock::given(method("GET"))
+        .and(path("/avatar.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(vec![0x89, b'P', b'N']),
+        )
+        .mount(&provider.server)
+        .await;
+    let test = fixture(OidcConfig {
+        issuer_url: "https://auth.example.com/".into(),
+        ..provider.config()
+    })
+    .await;
+    let alice = test.users.create_user("alice", &"pw".into()).await.unwrap();
+    let (backend, _) = start_backend(
+        &test,
+        json!({"authentik": {
+            "OidEndpoint": "https://auth.example.com",
+            "CanonicalLinks": {"alice": "aaaa-bbbb"},
+            "EnableAuthorization": true,
+            "Roles": ["jellyfin"],
+            "EnableFolderRoles": true,
+            "FolderRoleMapping": [{"Role": "movies", "Folders": [MOVIES]}],
+        }}),
+    )
+    .await;
+    expect_approval(&backend, "aaaa-bbbb", "alice").await;
+    Mock::given(method("POST"))
+        .and(path("/Users/aaaabbbb/Policy"))
+        .and(body_partial_json(json!({
+            "EnableAllFolders": false,
+            "EnabledFolders": [MOVIES],
+            "IsAdministrator": false,
+            "EnableLiveTvAccess": false,
+            "PasswordResetProviderId": "r",
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&backend)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/UserImage"))
+        .and(query_param("userId", "aaaabbbb"))
+        .and(wiremock::matchers::body_string("iVBO"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&backend)
+        .await;
+
+    let signed_in = VerifiedIdentity {
+        picture: Some(format!("{}/avatar.png", provider.issuer())),
+        ..identity("s", "alice", &["jellyfin", "movies"])
+    };
+    assert_eq!(
+        test.sign_in.link_backends(&alice, &signed_in).await,
+        [("media".to_string(), BackendLink::Linked)]
+    );
+    // The next sign-in updates access and picture on the existing connection.
+    assert_eq!(
+        test.sign_in.link_backends(&alice, &signed_in).await,
+        [("media".to_string(), BackendLink::AlreadyLinked)]
+    );
+
+    // Without an allowed role the plugin's server is not linked.
+    let bob = test.users.create_user("bob", &"pw".into()).await.unwrap();
+    assert_eq!(
+        test.sign_in
+            .link_backends(&bob, &identity("t", "bob", &["movies"]))
+            .await,
+        [("media".to_string(), BackendLink::NotAllowed)]
+    );
 }

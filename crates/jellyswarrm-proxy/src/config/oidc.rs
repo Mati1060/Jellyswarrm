@@ -48,9 +48,18 @@ pub(crate) struct OidcConfig {
     /// backend account with the same name, as the plugin itself would.
     #[serde(default = "default_true", deserialize_with = "flag")]
     pub(crate) link_by_name: bool,
+    /// Apply the Jellyfin SSO plugin's role rules (library folders, admin,
+    /// Live TV) on each server at sign-in, as the plugin does when someone
+    /// signs in to that server directly.
+    #[serde(default = "default_true", deserialize_with = "flag")]
+    pub(crate) apply_plugin_access: bool,
     /// Create missing backend accounts while linking.
     #[serde(default, deserialize_with = "flag")]
     pub(crate) create_backend_users: bool,
+    /// The claim holding a profile picture URL, set on every linked server
+    /// at each sign-in. Empty turns this off.
+    #[serde(default = "default_picture_claim")]
+    pub(crate) picture_claim: String,
     #[serde(default = "default_button_label")]
     pub(crate) button_label: String,
     /// Hide the password form on the login page. `?local=1` still shows it,
@@ -74,7 +83,9 @@ impl Default for OidcConfig {
             auto_create_users: false,
             link_backends: true,
             link_by_name: true,
+            apply_plugin_access: true,
             create_backend_users: false,
+            picture_claim: default_picture_claim(),
             button_label: default_button_label(),
             disable_password_login: false,
         }
@@ -105,7 +116,9 @@ impl fmt::Debug for OidcConfig {
             .field("auto_create_users", &self.auto_create_users)
             .field("link_backends", &self.link_backends)
             .field("link_by_name", &self.link_by_name)
+            .field("apply_plugin_access", &self.apply_plugin_access)
             .field("create_backend_users", &self.create_backend_users)
+            .field("picture_claim", &self.picture_claim)
             .field("button_label", &self.button_label)
             .field("disable_password_login", &self.disable_password_login)
             .finish()
@@ -120,6 +133,9 @@ fn default_username_claim() -> String {
 }
 fn default_roles_claim() -> String {
     "groups".into()
+}
+fn default_picture_claim() -> String {
+    "picture".into()
 }
 fn default_button_label() -> String {
     "Sign in with SSO".into()
