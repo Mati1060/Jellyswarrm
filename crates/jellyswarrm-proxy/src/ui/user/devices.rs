@@ -5,7 +5,10 @@ use axum::{extract::State, response::Html, Form};
 use serde::Deserialize;
 use tracing::info;
 
-use crate::{http::state::ManagementState, ui::auth::AuthenticatedUser};
+use crate::{
+    http::state::ManagementState,
+    ui::auth::{AuthenticatedUser, UiUser},
+};
 
 #[derive(Deserialize)]
 pub(crate) struct ApproveDeviceForm {
@@ -23,20 +26,21 @@ fn notice(success: bool, text: &str) -> Html<String> {
     ))
 }
 
-pub(crate) async fn approve_device(
-    State(state): State<ManagementState>,
-    AuthenticatedUser(user): AuthenticatedUser,
-    Form(form): Form<ApproveDeviceForm>,
-) -> Html<String> {
+/// Approve an app's Quick Connect code for the signed-in user.
+pub(crate) async fn approve_code(
+    state: &ManagementState,
+    user: &UiUser,
+    code: &str,
+) -> Result<(), &'static str> {
     // The administrator has no local account for an app to sign in as.
     match state.user_authorization.get_user_by_id(&user.id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return notice(false, "Only user accounts can sign in apps."),
-        Err(_) => return notice(false, "Database error"),
+        Ok(None) => return Err("Only user accounts can sign in apps."),
+        Err(_) => return Err("Database error"),
     }
-    let code: String = form.code.chars().filter(|c| !c.is_whitespace()).collect();
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_digit()) {
-        return notice(false, "Enter the code your app shows.");
+        return Err("Enter the code your app shows.");
     }
     if state
         .quick_connect
@@ -46,12 +50,20 @@ pub(crate) async fn approve_device(
             "Approved Quick Connect code for {} from the web UI",
             user.username
         );
-        notice(true, "Approved. Your app signs in within a few seconds.")
+        Ok(())
     } else {
-        notice(
-            false,
-            "That code is unknown or expired. Start Quick Connect in the app again.",
-        )
+        Err("That code is unknown or expired. Start Quick Connect in the app again.")
+    }
+}
+
+pub(crate) async fn approve_device(
+    State(state): State<ManagementState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Form(form): Form<ApproveDeviceForm>,
+) -> Html<String> {
+    match approve_code(&state, &user, &form.code).await {
+        Ok(()) => notice(true, "Approved. Your app signs in within a few seconds."),
+        Err(message) => notice(false, message),
     }
 }
 
@@ -61,7 +73,7 @@ mod tests {
     use crate::{
         auth::quick_connect::ConnectSecret,
         test_support::adapters::AdapterFixture,
-        ui::auth::{admin_ui_user, UiUser, UserRole},
+        ui::auth::{admin_ui_user, UserRole},
     };
 
     #[tokio::test]

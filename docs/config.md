@@ -49,7 +49,7 @@ The table below lists all available configuration options:
 
 ## Single sign-on (OpenID Connect)
 
-Jellyswarrm can sign people in to its web UI through an OpenID Connect provider such as Authentik, Authelia, Keycloak or Pocket ID. Jellyfin apps can't use a provider directly, so people sign their apps in with **Quick Connect**: they choose Quick Connect in the app and enter the code under **Sign in an app** on the Jellyswarrm **Servers** page.
+Jellyswarrm can sign people in to its web UI through an OpenID Connect provider such as Authentik, Authelia, Keycloak or Pocket ID. The bundled Jellyfin web client gets a **Sign in with SSO** button on its sign-in page (in the login disclaimer): it signs in at the provider and then signs the web client in without a password. Other Jellyfin apps can't use a provider directly, so people sign them in with **Quick Connect**: they choose Quick Connect in the app and enter the code under **Sign in an app** on the Jellyswarrm **Servers** page.
 
 OIDC is off until `issuer_url` and `client_id` are set. Settings are read at startup, so restart after changing them.
 

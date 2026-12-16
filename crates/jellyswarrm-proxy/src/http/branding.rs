@@ -33,6 +33,7 @@ async fn fetch_custom_css(server_storage: &ServerStorageService, servers: &[Serv
 
 pub(crate) async fn handle_branding(
     State(state): State<std::sync::Arc<ServerStorageService>>,
+    State(management): State<crate::http::state::ManagementState>,
 ) -> Result<Json<BrandingConfig>, StatusCode> {
     let servers = state
         .list_servers()
@@ -58,6 +59,20 @@ pub(crate) async fn handle_branding(
         String::new()
     };
 
+    // The web client shows the disclaimer on its sign-in page, so single
+    // sign-on gets its button there.
+    if let Some(oidc) = &management.oidc {
+        let label = askama::filters::escape(
+            &oidc.provider().config().button_label,
+            askama::filters::Html,
+        )
+        .map(|label| label.to_string())
+        .unwrap_or_default();
+        message = format!(
+            "<a href=\"{}\" class=\"raised button-submit block emby-button\" style=\"display:block;text-align:center;text-decoration:none;margin:0 0 1.5em\">{label}</a>{message}",
+            crate::ui::web_client_sign_in_url(&management.paths),
+        );
+    }
     let config = BrandingConfig {
         login_disclaimer: message,
         custom_css,

@@ -19,6 +19,10 @@ use crate::{
 mod oidc;
 mod routes;
 
+pub(crate) use oidc::{
+    web_client as oidc_web_client, web_client_approve as oidc_web_client_approve,
+    web_client_sign_in_url,
+};
 pub(crate) use routes::router;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

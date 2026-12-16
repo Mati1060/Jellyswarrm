@@ -109,6 +109,73 @@ async fn a_provider_sign_in_opens_a_management_session() {
     assert_eq!(servers.status(), StatusCode::OK);
     assert!(servers.text().await.unwrap().contains("Welcome, frank"));
 
+    // The web client's sign-in page offers single sign-on.
+    let branding: serde_json::Value = client
+        .get(format!("{}/Branding/Configuration", f.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(branding["LoginDisclaimer"]
+        .as_str()
+        .unwrap()
+        .contains("/proxy/ui/oidc/login?next=/proxy/ui/oidc/web"));
+
+    // The web client sign-in page approves its own Quick Connect request.
+    let page = client
+        .get(format!("{}/ui/oidc/web", f.url))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(page
+        .text()
+        .await
+        .unwrap()
+        .contains("const base = \"/proxy\""));
+    let request: serde_json::Value = client
+        .post(format!("{}/QuickConnect/Initiate", f.url))
+        .header(
+            "Authorization",
+            r#"MediaBrowser Client="Jellyfin Web", Device="Firefox", DeviceId="web-1", Version="10.11.0""#,
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let approve = |cookie: Option<&str>| {
+        let mut request_builder = client
+            .post(format!("{}/ui/oidc/web/approve", f.url))
+            .json(&json!({"code": request["Code"]}));
+        if let Some(cookie) = cookie {
+            request_builder = request_builder.header(reqwest::header::COOKIE, cookie);
+        }
+        request_builder.send()
+    };
+    assert!(!approve(None).await.unwrap().status().is_success());
+    assert_eq!(
+        approve(Some(&cookie)).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let state: serde_json::Value = client
+        .get(format!(
+            "{}/QuickConnect/Connect?Secret={}",
+            f.url,
+            request["Secret"].as_str().unwrap()
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["Authenticated"], true);
+
     // The state is single use.
     let replay = client
         .get(format!(
