@@ -32,8 +32,16 @@ jobs:
         submodules: recursive
         fetch-depth: 0
 
+    # Docker Hub often rate-limits or refuses GitHub's shared runners. Pull
+    # BuildKit and the Dockerfile's base images through Google's Docker Hub
+    # mirror instead, which serves the same images.
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3
+      with:
+        driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+        buildkitd-config-inline: |
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]
 
     - name: Log in to Container Registry
       if: github.event_name != 'pull_request'
