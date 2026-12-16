@@ -97,7 +97,11 @@ pub(crate) async fn callback(
             return fail(messages, format!("Single sign-on failed: {error}."));
         }
     };
-    let (user, local) = match oidc.resolve(&identity).await {
+    // Signing the Jellyfin web client in needs a user account, also for an
+    // administrator.
+    let web_client = format!("/{}/oidc/web", paths.ui_route());
+    let as_user = pending.next.as_deref() == Some(web_client.as_str());
+    let (user, local) = match oidc.resolve_for(&identity, as_user).await {
         Ok(SignIn::Admin) => (admin_ui_user(&state.credentials), None),
         Ok(SignIn::User(local)) => (
             UiUser {

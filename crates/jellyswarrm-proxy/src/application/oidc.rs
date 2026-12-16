@@ -87,15 +87,29 @@ impl OidcSignIn {
         &self.provider
     }
 
-    /// The local account this identity signs in as.
+    /// The local account this identity signs in as, for the management UI.
+    #[cfg(test)]
     pub(crate) async fn resolve(&self, identity: &VerifiedIdentity) -> Result<SignIn, SignInError> {
+        self.resolve_for(identity, false).await
+    }
+
+    /// The local account this identity signs in as. With `as_user`, an
+    /// administrator signs in as their own user account instead, created if
+    /// they have none: the Jellyfin web client and apps need a user account,
+    /// and Jellyswarrm's administrator has none to sign them in as.
+    pub(crate) async fn resolve_for(
+        &self,
+        identity: &VerifiedIdentity,
+        as_user: bool,
+    ) -> Result<SignIn, SignInError> {
         let config = self.provider.config();
         let holds = |roles: &[String]| identity.roles.iter().any(|role| roles.contains(role));
-        if holds(&config.admin_roles) {
+        let admin = holds(&config.admin_roles);
+        if admin && !as_user {
             info!("OIDC user {} signs in as administrator", identity.username);
             return Ok(SignIn::Admin);
         }
-        if !config.allowed_roles.is_empty() && !holds(&config.allowed_roles) {
+        if !admin && !config.allowed_roles.is_empty() && !holds(&config.allowed_roles) {
             warn!(
                 "OIDC user {} holds none of the allowed roles",
                 identity.username
@@ -118,7 +132,9 @@ impl OidcSignIn {
             .await?
         {
             Some(user) => user,
-            None if config.auto_create_users => self.create_user(&identity.username).await?,
+            None if config.auto_create_users || admin => {
+                self.create_user(&identity.username).await?
+            }
             None => return Err(SignInError::NoAccount(identity.username.clone())),
         };
         if identities::has_other_identity(pool, &identity.issuer, &identity.subject, &user.id)
