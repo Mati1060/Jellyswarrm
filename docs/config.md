@@ -85,7 +85,7 @@ With environment variables, use a double underscore for the section, for example
 | `username_claim` | `preferred_username` | Claim that names the Jellyswarrm user. Falls back to `sub`, as the Jellyfin SSO plugin does. |
 | `roles_claim` | `groups` | Claim holding roles or groups. A dotted path reaches into a JSON claim (`realm_access.roles`); write a literal dot as `\.`. |
 | `allowed_roles` | `[]` | When not empty, only people with one of these roles (or an admin role) may sign in. |
-| `admin_roles` | `[]` | People with one of these roles sign in as the Jellyswarrm administrator. |
+| `admin_roles` | `[]` | People with one of these roles sign in to the management UI as the Jellyswarrm administrator. The **Sign in with SSO** button in the Jellyfin web client signs them in as their own user account instead, which is created for them if it does not exist yet. |
 | `auto_create_users` | `false` | Create a Jellyswarrm user on first sign-in when none has that name. The user gets a random password that nobody knows. |
 | `link_backends` | `true` | Connect the user's existing accounts on every server after sign-in. See below. |
 | `link_by_name` | `true` | When the SSO plugin has no link for the user on a server, use the server account with the same name. The plugin itself does the same. |

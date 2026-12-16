@@ -120,6 +120,34 @@ async fn roles_decide_access_and_administration() {
         .unwrap());
 }
 
+#[tokio::test]
+async fn administrators_sign_in_as_their_user_account_for_jellyfin() {
+    let test = fixture(OidcConfig {
+        allowed_roles: vec!["jellyfin-users".into()],
+        admin_roles: vec!["jellyfin-admins".into()],
+        ..config()
+    })
+    .await;
+    let mati = identity("s-1", "mati", &["jellyfin-admins"]);
+    assert!(matches!(
+        test.sign_in.resolve_for(&mati, false).await,
+        Ok(SignIn::Admin)
+    ));
+    // Created although users are not created automatically, and allowed
+    // without an allowed role.
+    let created = user(test.sign_in.resolve_for(&mati, true).await);
+    assert_eq!(created.original_username, "mati");
+    let again = user(test.sign_in.resolve_for(&mati, true).await);
+    assert_eq!(again.id, created.id);
+    // Others still need an account.
+    assert!(matches!(
+        test.sign_in
+            .resolve_for(&identity("s-2", "bob", &["jellyfin-users"]), true)
+            .await,
+        Err(SignInError::NoAccount(_))
+    ));
+}
+
 #[test]
 fn sso_plugin_links_prefer_the_matching_provider() {
     let providers = json!({
