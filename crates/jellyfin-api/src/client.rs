@@ -274,6 +274,36 @@ impl JellyfinClient {
         .await
     }
 
+    /// Approve a pending Quick Connect code. With `user_id`, an administrator
+    /// approves it on behalf of that user; otherwise it is approved for the
+    /// signed-in user.
+    pub async fn authorize_quick_connect(
+        &self,
+        code: &str,
+        user_id: Option<&str>,
+    ) -> Result<bool, Error> {
+        let mut query = vec![("code", code)];
+        if let Some(user_id) = user_id {
+            query.push(("userId", user_id));
+        }
+        let response = self
+            .request_builder(reqwest::Method::POST, "QuickConnect/Authorize")
+            .await?
+            .query(&query)
+            .send()
+            .await?;
+        Self::parse_response(response).await
+    }
+
+    /// The OpenID providers configured in the SSO plugin
+    /// (`jellyfin-plugin-sso`), including the links it keeps from provider
+    /// usernames to Jellyfin users. Needs an administrator token. Returns
+    /// [`Error::NotFound`] when the plugin is not installed.
+    pub async fn sso_oid_providers(&self) -> Result<serde_json::Value, Error> {
+        self.request(reqwest::Method::GET, "sso/OID/Get", None)
+            .await
+    }
+
     pub async fn get_me_typed<T: DeserializeOwned>(&self) -> Result<T, Error> {
         self.request(reqwest::Method::GET, "Users/Me", None).await
     }
@@ -496,6 +526,33 @@ mod tests {
 
         assert_eq!(user.name, "test_user");
         assert_eq!(client.get_token().await.as_deref(), Some("test_token"));
+    }
+
+    #[tokio::test]
+    async fn administrators_approve_quick_connect_for_another_user() {
+        let backend = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/QuickConnect/Authorize"))
+            .and(wiremock::matchers::query_param("code", "123456"))
+            .and(wiremock::matchers::query_param("userId", "remote-id"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(true))
+            .expect(1)
+            .mount(&backend)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/sso/OID/Get"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&backend)
+            .await;
+        let client = JellyfinClient::new(&backend.uri(), ClientInfo::default()).unwrap();
+        assert!(client
+            .authorize_quick_connect("123456", Some("remote-id"))
+            .await
+            .unwrap());
+        assert!(matches!(
+            client.sso_oid_providers().await,
+            Err(Error::NotFound)
+        ));
     }
 
     #[tokio::test]

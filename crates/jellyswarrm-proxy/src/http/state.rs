@@ -149,6 +149,8 @@ pub(crate) struct ManagementState {
     pub(crate) library_views: crate::application::library_views::LibraryViews,
     pub(crate) library_administration: LibraryAdministration,
     pub(crate) user_administration: UserAdministration,
+    /// OpenID Connect sign-in, when configured.
+    pub(crate) oidc: Option<crate::application::oidc::OidcSignIn>,
 }
 
 #[cfg(test)]

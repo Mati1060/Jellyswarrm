@@ -35,6 +35,7 @@ http-body-util = { workspace = true }
 hyper = { workspace = true }
 jellyfin-api = { workspace = true }
 jellyswarrm-macros = { workspace = true }
+jsonwebtoken = { workspace = true }
 mime_guess = { workspace = true }
 moka = { workspace = true }
 percent-encoding = { workspace = true }
@@ -66,6 +67,7 @@ zstd = "0.13"
 mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+ring = "0.17.14"
 flate2 = "1.1.2"
 tempfile = { workspace = true }
 testcontainers = { workspace = true }

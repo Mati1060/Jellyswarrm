@@ -44,6 +44,7 @@ pub(super) fn adapter_state(
     virtual_library_service: Arc<VirtualLibraryService>,
 ) -> AppState {
     let credentials = config.admin_credentials();
+    let oidc = oidc_sign_in(&config, &user_authorization, &server_storage, &credentials);
     let startup = config.startup_config();
     let adapter_paths = AdapterPaths::new(&startup);
     let catalog_cache = startup.catalog_cache;
@@ -160,6 +161,7 @@ pub(super) fn adapter_state(
         ),
         mapping_authenticator: mapping_authenticator.clone(),
         credentials,
+        oidc,
     };
     let settings_state = SettingsState {
         settings: settings.clone(),
@@ -194,4 +196,30 @@ pub(super) fn adapter_state(
         settings_state,
         quick_connect,
     )
+}
+
+/// OIDC sign-in when it is configured. A configuration error disables it and
+/// is logged, so password sign-in keeps working.
+pub(crate) fn oidc_sign_in(
+    config: &AppConfig,
+    user_authorization: &Arc<UserAuthorizationService>,
+    server_storage: &Arc<ServerStorageService>,
+    credentials: &crate::config::AdminCredentials,
+) -> Option<application::oidc::OidcSignIn> {
+    let settings = config.oidc.clone().filter(|oidc| oidc.is_enabled())?;
+    match crate::auth::oidc::OidcProvider::new(settings) {
+        Ok(provider) => {
+            tracing::info!("OIDC sign-in enabled for {}", provider.config().issuer_url);
+            Some(application::oidc::OidcSignIn::new(
+                Arc::new(provider),
+                user_authorization.clone(),
+                server_storage.clone(),
+                credentials.clone(),
+            ))
+        }
+        Err(error) => {
+            tracing::error!("OIDC sign-in disabled: {error}");
+            None
+        }
+    }
 }

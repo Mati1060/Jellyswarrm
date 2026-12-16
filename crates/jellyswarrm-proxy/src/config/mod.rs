@@ -1,4 +1,5 @@
 //! Load and validate process configuration and persisted secrets at explicit paths.
+pub(crate) mod oidc;
 mod paths;
 pub(crate) mod service;
 pub(crate) use paths::Paths;
@@ -411,6 +412,10 @@ pub(crate) struct AppConfig {
         deserialize_with = "deserialize_prefer_best_version"
     )]
     pub(crate) prefer_best_version: bool,
+
+    /// OpenID Connect sign-in for the management UI. Off unless configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) oidc: Option<oidc::OidcConfig>,
 }
 
 impl Default for AppConfig {
@@ -442,6 +447,7 @@ impl Default for AppConfig {
             catalog_cache_max_age_secs: default_catalog_cache_max_age_secs(),
             catalog_cache_disk_mb: default_catalog_cache_disk_mb(),
             prefer_best_version: default_prefer_best_version(),
+            oidc: None,
         }
     }
 }
@@ -485,6 +491,7 @@ impl fmt::Debug for AppConfig {
             )
             .field("catalog_cache_disk_mb", &self.catalog_cache_disk_mb)
             .field("prefer_best_version", &self.prefer_best_version)
+            .field("oidc", &self.oidc)
             .finish()
     }
 }
@@ -713,6 +720,24 @@ mod tests {
         assert_eq!(config.catalog_cache_max_age_secs, 0);
         assert_eq!(config.catalog_cache_disk_mb, 64);
         assert_eq!(config.debug_user.unwrap().username, "debug");
+    }
+
+    #[test]
+    fn oidc_settings_come_from_nested_environment_keys() {
+        let config = from_environment(&[
+            ("JELLYSWARRM_OIDC__ISSUER_URL", "https://auth.example.com/"),
+            ("JELLYSWARRM_OIDC__CLIENT_ID", "jellyswarrm"),
+            ("JELLYSWARRM_OIDC__CLIENT_SECRET", "secret"),
+            ("JELLYSWARRM_OIDC__ROLES_CLAIM", "entitlements"),
+            ("JELLYSWARRM_OIDC__ADMIN_ROLES", "jellyfin-admins"),
+            ("JELLYSWARRM_OIDC__AUTO_CREATE_USERS", "true"),
+        ]);
+        let oidc = config.oidc.unwrap();
+        assert!(oidc.is_enabled());
+        assert_eq!(oidc.roles_claim, "entitlements");
+        assert_eq!(oidc.admin_roles, ["jellyfin-admins"]);
+        assert!(oidc.auto_create_users);
+        assert!(from_environment(&[]).oidc.is_none());
     }
 
     #[test]

@@ -44,6 +44,7 @@ Jellyswarrm is a reverse proxy that lets you combine multiple Jellyfin servers i
 * **Server Federation** – Automatically sync users across connected servers.
 * **User Page** – Personal dashboard for managing credentials and libraries. 
 * **QuickConnect** – Sign in on one device by approving the code from another authenticated device.
+* **Single Sign-On** – Sign in to the web UI with an OpenID Connect provider, connect existing server accounts automatically and sign apps in with Quick Connect. See [OIDC configuration](docs/config.md#single-sign-on-openid-connect).
 * **Websocket Support** – Needed for real-time features like SyncPlay 
 
 
