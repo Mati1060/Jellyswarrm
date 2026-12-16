@@ -165,6 +165,10 @@ pub(crate) fn ui_routes() -> axum::Router<AppState> {
             "/user/servers/{id}/quick-connect/{request_id}",
             post(user::servers::finish_quick_connect),
         )
+        .route(
+            "/user/devices/quick-connect",
+            post(user::devices::approve_device),
+        )
         .route("/user/media", get(user::media::get_user_media))
         .route(
             "/user/media/server/{server_id}/libraries",

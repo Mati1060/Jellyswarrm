@@ -26,6 +26,17 @@
             </div>
             {% endif %}
 
+            {% if let Some(label) = oidc_label %}
+            <!-- Single sign-on -->
+            <article>
+                <a role="button" href="/{{ ui_route }}/oidc/login{% if let Some(next) = next %}?next={{ next|urlencode }}{% endif %}" style="width: 100%;">
+                    <i class="fas fa-key" style="margin-right: 0.5rem;"></i>
+                    {{ label }}
+                </a>
+            </article>
+            {% endif %}
+
+            {% if show_password_form %}
             <!-- Login form -->
             <article>
                 <header>
@@ -76,6 +87,7 @@
                     {% endif %}
                 </form>
             </article>
+            {% endif %}
         </div>
 
         <!-- Theme toggle -->

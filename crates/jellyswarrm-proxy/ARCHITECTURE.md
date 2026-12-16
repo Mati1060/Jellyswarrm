@@ -21,6 +21,7 @@ each tier so you can find all of them by name:
 |---|---|---|---|
 | Backend fallback and playback reports | `http/forwarding.rs` | `application/forwarding.rs` | (none) |
 | Quick Connect | `http/quick_connect.rs` | `application/quick_connect.rs` | `auth/quick_connect/` |
+| OIDC sign-in (management UI) | `ui/auth/oidc.rs` | `application/oidc.rs` | `auth/oidc/` |
 | Client sessions, remote control | `http/client_sessions/` | `application/client_sessions/` | `client_sessions/` |
 | SyncPlay | `http/syncplay.rs` | `application/syncplay.rs` | `syncplay/` |
 | Playback | `http/client_routes/` | `application/playback/` | `playback.rs` |

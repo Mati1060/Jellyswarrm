@@ -36,6 +36,12 @@ impl AdapterFixture {
         let config = media.config.read().await;
         let paths = AdapterPaths::new(&config.startup_config());
         let credentials = config.admin_credentials();
+        let oidc = crate::startup::composition::oidc_sign_in(
+            &config,
+            &media.user_authorization,
+            &media.server_storage,
+            &credentials,
+        );
         drop(config);
         let client = reqwest::Client::new();
         let syncplay = Arc::new(SyncPlayService::with_connections(
@@ -113,6 +119,7 @@ impl AdapterFixture {
             ),
             mapping_authenticator,
             credentials,
+            oidc,
         };
         Self {
             media,

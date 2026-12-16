@@ -9,6 +9,7 @@ pub(crate) mod error;
 pub(crate) mod forwarding;
 pub(crate) mod library_views;
 pub(crate) mod media_services;
+pub(crate) mod oidc;
 pub(crate) mod playback;
 pub(crate) mod quick_connect;
 pub(crate) mod request;

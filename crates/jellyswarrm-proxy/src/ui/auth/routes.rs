@@ -11,7 +11,7 @@ use axum_messages::{Message, Messages};
 use serde::Deserialize;
 
 use crate::{
-    http::state::{AdapterPaths, AppState},
+    http::state::{AdapterPaths, AppState, ManagementState},
     ui::auth::{AuthSession, Credentials},
 };
 
@@ -21,6 +21,9 @@ pub(crate) struct LoginTemplate {
     messages: Vec<Message>,
     next: Option<String>,
     ui_route: String,
+    /// The single sign-on button's label, when OIDC is configured.
+    oidc_label: Option<String>,
+    show_password_form: bool,
 }
 
 // This allows us to extract the "next" field from the query string. We use this
@@ -28,6 +31,9 @@ pub(crate) struct LoginTemplate {
 #[derive(Debug, Deserialize)]
 pub(crate) struct NextUrl {
     next: Option<String>,
+    /// `?local=1` shows the password form even when it is turned off.
+    #[serde(default)]
+    local: Option<String>,
 }
 
 pub(crate) fn router() -> axum::Router<AppState> {
@@ -35,6 +41,8 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route("/login", post(self::post::login))
         .route("/login", get(self::get::login))
         .route("/logout", get(self::get::logout))
+        .route("/oidc/login", get(super::oidc::start))
+        .route("/oidc/callback", get(super::oidc::callback))
 }
 
 mod post {
@@ -89,15 +97,23 @@ mod get {
 
     pub(crate) async fn login(
         State(state): axum::extract::State<AdapterPaths>,
+        State(management): State<ManagementState>,
         messages: Messages,
-        Query(NextUrl { next }): Query<NextUrl>,
+        Query(NextUrl { next, local }): Query<NextUrl>,
     ) -> Html<String> {
         info!("Rendering login page, base={:?}", state.ui_route());
+        let oidc = management
+            .oidc
+            .as_ref()
+            .map(|oidc| oidc.provider().config());
         Html(
             LoginTemplate {
                 messages: messages.into_iter().collect(),
                 next,
                 ui_route: state.ui_route(),
+                oidc_label: oidc.map(|config| config.button_label.clone()),
+                show_password_form: local.is_some()
+                    || !oidc.is_some_and(|config| config.disable_password_login),
             }
             .render()
             .unwrap(),

@@ -47,6 +47,79 @@ The table below lists all available configuration options:
 
 ---
 
+## Single sign-on (OpenID Connect)
+
+Jellyswarrm can sign people in to its web UI through an OpenID Connect provider such as Authentik, Authelia, Keycloak or Pocket ID. Jellyfin apps can't use a provider directly, so people sign their apps in with **Quick Connect**: they choose Quick Connect in the app and enter the code under **Sign in an app** on the Jellyswarrm **Servers** page.
+
+OIDC is off until `issuer_url` and `client_id` are set. Settings are read at startup, so restart after changing them.
+
+### Provider setup
+
+1. Create a confidential OAuth2/OpenID client at the provider.
+2. Register the redirect URI `https://<your Jellyswarrm address>/ui/oidc/callback`. Include the `url_prefix` if you use one, for example `https://example.com/proxy/ui/oidc/callback`.
+3. Allow the scopes `openid profile`, plus any scope that carries your role claim (for example `groups` or `entitlements`).
+
+### Example
+
+```toml
+[oidc]
+issuer_url = "https://auth.example.com/application/o/jellyswarrm/"
+client_id = "jellyswarrm"
+client_secret = "…"
+scopes = ["openid", "profile", "email", "entitlements"]
+roles_claim = "entitlements"
+allowed_roles = ["jellyfin-users"]
+admin_roles = ["jellyfin-admins"]
+auto_create_users = true
+```
+
+With environment variables, use a double underscore for the section, for example `JELLYSWARRM_OIDC__ISSUER_URL`, `JELLYSWARRM_OIDC__CLIENT_SECRET` and `JELLYSWARRM_OIDC__ADMIN_ROLES=jellyfin-admins`. List values from the environment are separated by commas or spaces.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `issuer_url` | *(none)* | The provider's issuer, as its `/.well-known/openid-configuration` states it. |
+| `client_id` | *(none)* | Client ID registered at the provider. |
+| `client_secret` | *(empty)* | Client secret. Leave empty for a public client, which then relies on PKCE alone. |
+| `redirect_url` | *(derived)* | The callback URL registered at the provider. When empty, it is built from `public_address` if that starts with `http://` or `https://`, otherwise from the request (honouring `X-Forwarded-Proto` and `X-Forwarded-Host`). |
+| `scopes` | `openid profile email` | Scopes requested at sign-in. `openid` is always included. |
+| `username_claim` | `preferred_username` | Claim that names the Jellyswarrm user. Falls back to `sub`, as the Jellyfin SSO plugin does. |
+| `roles_claim` | `groups` | Claim holding roles or groups. A dotted path reaches into a JSON claim (`realm_access.roles`); write a literal dot as `\.`. |
+| `allowed_roles` | `[]` | When not empty, only people with one of these roles (or an admin role) may sign in. |
+| `admin_roles` | `[]` | People with one of these roles sign in as the Jellyswarrm administrator. |
+| `auto_create_users` | `false` | Create a Jellyswarrm user on first sign-in when none has that name. The user gets a random password that nobody knows. |
+| `link_backends` | `true` | Connect the user's existing accounts on every server after sign-in. See below. |
+| `link_by_name` | `true` | When the SSO plugin has no link for the user on a server, use the server account with the same name. The plugin itself does the same. |
+| `apply_plugin_access` | `true` | On servers with the SSO plugin, apply the plugin's role rules (allowed roles, admin roles, library folders per role, Live TV) at each sign-in, as the plugin does. See below. |
+| `create_backend_users` | `false` | Create missing accounts on servers while linking. |
+| `picture_claim` | `picture` | Claim with a profile picture URL. The picture (PNG, JPEG, GIF, WebP or BMP, up to 5 MiB) is set on every connected server at each sign-in. Empty turns this off. |
+| `button_label` | `Sign in with SSO` | Text of the sign-in button. |
+| `disable_password_login` | `false` | Hide the password form. Open `/ui/login?local=1` to show it anyway, so a broken provider can't lock the administrator out. |
+
+### How accounts are matched
+
+On first sign-in the provider identity (issuer and subject) is linked to the Jellyswarrm user with the same username, or to a new one with `auto_create_users`. Later sign-ins use that link, so a username change at the provider doesn't move it to another account. A Jellyswarrm user can be linked to only one identity per provider.
+
+### Connecting servers automatically
+
+With `link_backends`, every server that has administrator credentials in Jellyswarrm and no connection for the user yet gets one at sign-in:
+
+1. Jellyswarrm looks up the user's account on the server. If the [Jellyfin SSO plugin](https://github.com/9p4/jellyfin-plugin-sso) (or a fork such as [K0lin/jellyfin-plugin-sso](https://github.com/K0lin/jellyfin-plugin-sso)) is installed, its own links from provider usernames to Jellyfin users are used first. Otherwise, or when it has none, the account with the same name is used if `link_by_name` is on.
+2. Jellyswarrm starts a Quick Connect request on the server, approves it for that account with the server's administrator account, and saves the resulting token as the user's connection.
+
+No server password is read, needed or changed, so this also works for accounts the SSO plugin created, which can't sign in with a password. Each server needs Quick Connect turned on (Dashboard → General) and the same username claim as Jellyswarrm. Servers that are skipped can still be connected by hand on the Servers page.
+
+### Library access from roles
+
+People who only use Jellyswarrm never sign in to the servers directly, so the SSO plugin never gets to apply its role rules there. With `apply_plugin_access`, Jellyswarrm reads each server's plugin settings for the same provider (matched by `OidEndpoint`, or the only provider configured) and applies them at every sign-in, the same way the plugin would:
+
+- If the plugin's **Roles** are set and the person holds none of them, that server is not connected.
+- With **Enable Authorization**, admin roles set or remove administrator rights (respecting **Preserve Admin Permissions**), and the library folders come from **Enabled Folders**, or from **Folder Role Mapping** when **Enable Folder Roles** is on. Content downloading follows the plugin's setting.
+- Live TV access and management follow the plugin's settings and **Live TV Roles**.
+
+Each server keeps its own mapping, so a role can open different libraries on different servers. Roles are read from Jellyswarrm's `roles_claim`, so set it to the same claim as the plugin's **Role Claim**. Roles compare exactly, including case, as in the plugin. Losing every allowed role stops new connections but doesn't remove one that already exists; the library folders are still reduced to what the remaining roles grant.
+
+---
+
 ### Catalog memory
 
 For a smaller cache, try `JELLYSWARRM_CATALOG_CACHE_SIZE_MB=64` and restart the proxy. This budget covers retained listings and their search indexes. Total process memory also includes SQLite, active scans and other caches. If the logs show `Catalog listing exceeds the cache budget and is not retained`, raise the budget to avoid rescanning that listing on repeated requests.

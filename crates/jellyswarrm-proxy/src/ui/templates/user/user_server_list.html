@@ -3,6 +3,26 @@
     <h2>Your Connected Servers</h2>
 </hgroup>
 
+<article>
+    <header>
+        <strong><i class="fas fa-tv" style="margin-right: 0.5rem;"></i>Sign in an app</strong>
+    </header>
+    <p style="color: var(--pico-muted-color); font-size: 0.9rem;">
+        Choose Quick Connect on the app's sign-in screen and enter the code it shows here.
+    </p>
+    <form id="device_form"
+          hx-post="/{{ ui_route }}/user/devices/quick-connect"
+          hx-target="#device_message"
+          hx-swap="innerHTML">
+        <fieldset role="group">
+            <input name="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                   placeholder="Quick Connect code" aria-label="Quick Connect code" required>
+            <button type="submit">Approve</button>
+        </fieldset>
+    </form>
+    <div id="device_message"></div>
+</article>
+
 {% if servers.is_empty() %}
     <div style="text-align: center; padding: 2rem;">
         <i class="fas fa-server fa-3x" style="color: var(--pico-muted-color); margin-bottom: 1rem;"></i>

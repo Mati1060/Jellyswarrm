@@ -274,6 +274,92 @@ impl JellyfinClient {
         .await
     }
 
+    /// Approve a pending Quick Connect code. With `user_id`, an administrator
+    /// approves it on behalf of that user; otherwise it is approved for the
+    /// signed-in user.
+    pub async fn authorize_quick_connect(
+        &self,
+        code: &str,
+        user_id: Option<&str>,
+    ) -> Result<bool, Error> {
+        let mut query = vec![("code", code)];
+        if let Some(user_id) = user_id {
+            query.push(("userId", user_id));
+        }
+        let response = self
+            .request_builder(reqwest::Method::POST, "QuickConnect/Authorize")
+            .await?
+            .query(&query)
+            .send()
+            .await?;
+        Self::parse_response(response).await
+    }
+
+    /// Set a user's profile picture. An administrator may set any user's;
+    /// other users only their own. `content_type` is the image's MIME type.
+    pub async fn set_user_image(
+        &self,
+        user_id: &str,
+        content_type: &str,
+        image: &[u8],
+    ) -> Result<(), Error> {
+        use base64::Engine as _;
+        let body = base64::engine::general_purpose::STANDARD.encode(image);
+        let response = self
+            .request_builder(reqwest::Method::POST, "UserImage")
+            .await?
+            .query(&[("userId", user_id)])
+            .header(header::CONTENT_TYPE, content_type)
+            .body(body.clone())
+            .send()
+            .await?;
+        // Servers before Jellyfin 10.9 only know the older route.
+        if response.status() != StatusCode::NOT_FOUND {
+            return Self::check_success(response).await;
+        }
+        let response = self
+            .request_builder(
+                reqwest::Method::POST,
+                &format!("Users/{user_id}/Images/Primary"),
+            )
+            .await?
+            .header(header::CONTENT_TYPE, content_type)
+            .body(body)
+            .send()
+            .await?;
+        Self::check_success(response).await
+    }
+
+    /// A user as the server describes it, including its `Policy`, kept as
+    /// JSON so that a policy update sends back every field unchanged.
+    pub async fn get_user_json(&self, user_id: &str) -> Result<serde_json::Value, Error> {
+        self.request(reqwest::Method::GET, &format!("Users/{user_id}"), None)
+            .await
+    }
+
+    /// Replace a user's policy. Needs an administrator token.
+    pub async fn update_user_policy(
+        &self,
+        user_id: &str,
+        policy: &serde_json::Value,
+    ) -> Result<(), Error> {
+        self.request_no_content(
+            reqwest::Method::POST,
+            &format!("Users/{user_id}/Policy"),
+            Some(policy),
+        )
+        .await
+    }
+
+    /// The OpenID providers configured in the SSO plugin
+    /// (`jellyfin-plugin-sso`), including the links it keeps from provider
+    /// usernames to Jellyfin users. Needs an administrator token. Returns
+    /// [`Error::NotFound`] when the plugin is not installed.
+    pub async fn sso_oid_providers(&self) -> Result<serde_json::Value, Error> {
+        self.request(reqwest::Method::GET, "sso/OID/Get", None)
+            .await
+    }
+
     pub async fn get_me_typed<T: DeserializeOwned>(&self) -> Result<T, Error> {
         self.request(reqwest::Method::GET, "Users/Me", None).await
     }
@@ -496,6 +582,70 @@ mod tests {
 
         assert_eq!(user.name, "test_user");
         assert_eq!(client.get_token().await.as_deref(), Some("test_token"));
+    }
+
+    #[tokio::test]
+    async fn administrators_approve_quick_connect_for_another_user() {
+        let backend = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/QuickConnect/Authorize"))
+            .and(wiremock::matchers::query_param("code", "123456"))
+            .and(wiremock::matchers::query_param("userId", "remote-id"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(true))
+            .expect(1)
+            .mount(&backend)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/sso/OID/Get"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&backend)
+            .await;
+        let client = JellyfinClient::new(&backend.uri(), ClientInfo::default()).unwrap();
+        assert!(client
+            .authorize_quick_connect("123456", Some("remote-id"))
+            .await
+            .unwrap());
+        assert!(matches!(
+            client.sso_oid_providers().await,
+            Err(Error::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_images_are_sent_base64_encoded_with_a_legacy_fallback() {
+        let backend = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/UserImage"))
+            .and(wiremock::matchers::query_param("userId", "new"))
+            .and(header_matcher("content-type", "image/png"))
+            .and(wiremock::matchers::body_string("iVBO"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&backend)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/UserImage"))
+            .and(wiremock::matchers::query_param("userId", "old"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&backend)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/Users/old/Images/Primary"))
+            .and(wiremock::matchers::body_string("iVBO"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&backend)
+            .await;
+        let client = JellyfinClient::new(&backend.uri(), ClientInfo::default()).unwrap();
+        let png = [0x89, b'P', b'N'];
+        client
+            .set_user_image("new", "image/png", &png)
+            .await
+            .unwrap();
+        client
+            .set_user_image("old", "image/png", &png)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

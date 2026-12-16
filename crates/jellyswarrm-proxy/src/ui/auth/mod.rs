@@ -16,6 +16,7 @@ use crate::{
     config::AdminCredentials,
 };
 
+mod oidc;
 mod routes;
 
 pub(crate) use routes::router;
@@ -129,13 +130,7 @@ impl AuthnBackend for Backend {
         {
             info!("Admin authentication successful");
             // If the password is correct, we return the default user.
-            let user = UiUser {
-                id: "admin".into(),
-                username: creds.username,
-                local_credential: LocalCredential::Password(self.credentials.password().into()),
-                role: UserRole::Admin,
-            };
-            return Ok(Some(user));
+            return Ok(Some(admin_ui_user(&self.credentials)));
         }
 
         if let Some(user) = self
@@ -162,12 +157,7 @@ impl AuthnBackend for Backend {
         user_id: &AuthUserId<Self>,
     ) -> Result<Option<Self::User>, Self::Error> {
         if user_id.as_str() == "admin" {
-            return Ok(Some(UiUser {
-                id: "admin".into(),
-                username: self.credentials.username().to_owned(),
-                local_credential: LocalCredential::Password(self.credentials.password().into()),
-                role: UserRole::Admin,
-            }));
+            return Ok(Some(admin_ui_user(&self.credentials)));
         }
 
         if let Some(user) = self.user_auth.get_user_by_id(user_id).await? {
@@ -181,6 +171,17 @@ impl AuthnBackend for Backend {
         }
 
         Ok(None)
+    }
+}
+
+/// The configured administrator's session user. Its session hash follows the
+/// administrator password, so changing it signs every admin session out.
+pub(crate) fn admin_ui_user(credentials: &AdminCredentials) -> UiUser {
+    UiUser {
+        id: "admin".into(),
+        username: credentials.username().to_owned(),
+        local_credential: LocalCredential::Password(credentials.password().into()),
+        role: UserRole::Admin,
     }
 }
 
