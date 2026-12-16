@@ -14,7 +14,7 @@ use crate::{
     auth::oidc::{Callback, PendingLogin},
     config::oidc::OidcConfig,
     http::state::{AdapterPaths, ManagementState},
-    ui::auth::{admin_ui_user, AuthSession, UiUser, UserRole},
+    ui::auth::{admin_ui_user, AuthSession, AuthenticatedUser, UiUser, UserRole},
 };
 
 const PENDING_KEY: &str = "oidc.pending";
@@ -138,6 +138,122 @@ pub(crate) async fn callback(
     )
     .into_response()
 }
+
+/// Where the Jellyfin web client's "Sign in with SSO" button points: provider
+/// sign-in first, then the page that signs the web client in.
+pub(crate) fn web_client_sign_in_url(paths: &AdapterPaths) -> String {
+    let ui = paths.ui_route();
+    format!("/{ui}/oidc/login?next=/{ui}/oidc/web")
+}
+
+/// Sign the bundled Jellyfin web client in as the signed-in user, without a
+/// password. The page lets the web client set up its own storage in a hidden
+/// frame, starts a Quick Connect request as that browser's device, approves it
+/// for the user through this session, redeems it, and stores the resulting
+/// login where the web client keeps its credentials, as the Jellyfin SSO
+/// plugin does.
+pub(crate) async fn web_client(
+    State(paths): State<AdapterPaths>,
+    AuthenticatedUser(user): AuthenticatedUser,
+) -> Response {
+    let base = paths
+        .url_prefix()
+        .map(|prefix| format!("/{prefix}"))
+        .unwrap_or_default();
+    let approve = format!("/{}/oidc/web/approve", paths.ui_route());
+    let fallback = format!("/{}", paths.ui_route());
+    let js_string = |value: &str| serde_json::to_string(value).expect("string");
+    let page = WEB_CLIENT_PAGE
+        .replace("__BASE__", &js_string(&base))
+        .replace("__APPROVE__", &js_string(&approve))
+        .replace("__FALLBACK__", &js_string(&fallback))
+        .replace(
+            "__USER__",
+            &askama::filters::escape(&user.username, askama::filters::Html)
+                .map(|escaped| escaped.to_string())
+                .unwrap_or_default(),
+        );
+    (
+        [(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        )],
+        axum::response::Html(page),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ApproveRequest {
+    code: String,
+}
+
+/// The web client sign-in page's approval of its own Quick Connect code.
+pub(crate) async fn web_client_approve(
+    State(state): State<ManagementState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    axum::Json(request): axum::Json<ApproveRequest>,
+) -> Response {
+    match crate::ui::user::devices::approve_code(&state, &user, &request.code).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(message) => (StatusCode::BAD_REQUEST, message).into_response(),
+    }
+}
+
+const WEB_CLIENT_PAGE: &str = r#"<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Signing in…</title>
+<style>body{font-family:sans-serif;background:#101010;color:#ddd;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}a{color:#00a4dc}</style>
+</head><body><p id="status">Signing in __USER__…</p>
+<iframe id="client" sandbox="allow-same-origin allow-scripts allow-forms" style="position:absolute;width:0;height:0;border:0"></iframe>
+<script>
+const base = __BASE__, approveUrl = __APPROVE__, fallback = __FALLBACK__;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function fail(message) {
+  document.getElementById('status').innerHTML = '';
+  const p = document.getElementById('status');
+  p.textContent = 'Could not sign in to Jellyfin: ' + message + ' ';
+  const a = document.createElement('a'); a.href = fallback; a.textContent = 'Back to Jellyswarrm';
+  p.appendChild(a);
+}
+function deviceName() {
+  const ua = navigator.userAgent;
+  for (const [name, test] of [['Edge', /Edg\//], ['Opera', /OPR\//], ['Firefox', /Firefox\//], ['Chrome', /Chrome\//], ['Safari', /Safari\//]])
+    if (test.test(ua)) return name;
+  return 'Web Browser';
+}
+async function main() {
+  localStorage.removeItem('jellyfin_credentials');
+  document.getElementById('client').src = base + '/web/index.html';
+  for (let i = 0; ; i++) {
+    const creds = JSON.parse(localStorage.getItem('jellyfin_credentials') || 'null');
+    if (localStorage.getItem('_deviceId2') && creds && creds.Servers && creds.Servers[0] && creds.Servers[0].Id) break;
+    if (i > 300) return fail('the web client did not start.');
+    await sleep(100);
+  }
+  const deviceId = localStorage.getItem('_deviceId2');
+  const header = `MediaBrowser Client="Jellyfin Web", Device="${deviceName()}", DeviceId="${deviceId}", Version="10.11.0"`;
+  const json = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+  let response = await fetch(base + '/QuickConnect/Initiate', { method: 'POST', headers: { ...json, 'Authorization': header } });
+  if (!response.ok) return fail('Quick Connect is unavailable.');
+  const request = await response.json();
+  response = await fetch(approveUrl, { method: 'POST', credentials: 'same-origin', headers: json, body: JSON.stringify({ code: request.Code }) });
+  if (!response.ok) return fail(await response.text());
+  response = await fetch(base + '/Users/AuthenticateWithQuickConnect', { method: 'POST', headers: { ...json, 'Authorization': header }, body: JSON.stringify({ Secret: request.Secret }) });
+  if (!response.ok) return fail('no server accepted the sign-in. Check that your servers are connected.');
+  const login = await response.json();
+  const user = login.User;
+  user.EnableAutoLogin = true;
+  localStorage.setItem('user-' + user.Id + '-' + user.ServerId, JSON.stringify(user));
+  const creds = JSON.parse(localStorage.getItem('jellyfin_credentials'));
+  creds.Servers[0].AccessToken = login.AccessToken;
+  creds.Servers[0].UserId = user.Id;
+  localStorage.setItem('jellyfin_credentials', JSON.stringify(creds));
+  localStorage.setItem('enableAutoLogin', 'true');
+  window.location.replace(base + '/web/index.html');
+}
+main().catch(error => fail(String(error)));
+</script></body></html>"#;
 
 fn login_url(paths: &AdapterPaths) -> String {
     format!("/{}/login", paths.ui_route())

@@ -22,7 +22,7 @@ pub(crate) mod release_status;
 pub(crate) mod root;
 pub(crate) mod server_status;
 pub(crate) mod user;
-pub(crate) use auth::Backend;
+pub(crate) use auth::{web_client_sign_in_url, Backend};
 
 #[derive(RustEmbed)]
 #[folder = "src/ui/resources/"]
@@ -169,6 +169,8 @@ pub(crate) fn ui_routes() -> axum::Router<AppState> {
             "/user/devices/quick-connect",
             post(user::devices::approve_device),
         )
+        .route("/oidc/web", get(auth::oidc_web_client))
+        .route("/oidc/web/approve", post(auth::oidc_web_client_approve))
         .route("/user/media", get(user::media::get_user_media))
         .route(
             "/user/media/server/{server_id}/libraries",
