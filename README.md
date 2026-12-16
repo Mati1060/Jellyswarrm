@@ -62,7 +62,7 @@ Here’s a minimal `docker-compose.yml` example to get started:
 ```yaml
 services:
   jellyswarrm:
-    image: ghcr.io/llukas22/jellyswarrm:latest
+    image: ghcr.io/mati1060/jellyswarrm:main
     container_name: jellyswarrm
     restart: unless-stopped
     ports:
@@ -70,8 +70,14 @@ services:
     volumes:
       - ./data:/app/data
     environment:
-      - JELLYSWARRM_USERNAME=admin
-      - JELLYSWARRM_PASSWORD=jellyswarrm # ⚠️ Change this in production!
+      - JELLYSWARRM_PUBLIC_ADDRESS=https://jellyswarrm.example.com
+      - JELLYSWARRM_OIDC__ISSUER_URL=https://<your issuer>/
+      - JELLYSWARRM_OIDC__CLIENT_ID=jellyswarrm
+      - JELLYSWARRM_OIDC__CLIENT_SECRET=<secret>
+      - JELLYSWARRM_OIDC__SCOPES=openid profile entitlements
+      - JELLYSWARRM_OIDC__ROLES_CLAIM=entitlements
+      - JELLYSWARRM_OIDC__ADMIN_ROLES=<admin entitlement>
+      - JELLYSWARRM_OIDC__AUTO_CREATE_USERS=true
 ```
 
 Once the container is running, open:
