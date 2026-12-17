@@ -446,15 +446,29 @@ impl OidcSignIn {
         username: &str,
         providers: Option<&Value>,
     ) -> Result<Option<String>, jellyfin_api::error::Error> {
-        if let Some(id) = providers.and_then(|providers| {
+        let link = providers.and_then(|providers| {
             sso_plugin_link(providers, &self.provider.config().issuer_url, username)
-        }) {
-            return Ok(Some(id));
-        }
-        if !self.provider.config().link_by_name {
+        });
+        let link_by_name = self.provider.config().link_by_name;
+        if link.is_none() && !link_by_name {
             return Ok(None);
         }
-        find_by_name(admin, username).await
+        let users = admin.get_users().await?;
+        // The plugin keeps links to deleted users; like the plugin, skip
+        // those and look the account up by name.
+        if let Some(link) = link {
+            if let Some(user) = users.iter().find(|user| same_backend_id(&user.id, &link)) {
+                return Ok(Some(user.id.clone()));
+            }
+            warn!("The SSO plugin links {username} to user {link}, which does not exist");
+        }
+        if !link_by_name {
+            return Ok(None);
+        }
+        Ok(users
+            .into_iter()
+            .find(|user| user.name.eq_ignore_ascii_case(username))
+            .map(|user| user.id))
     }
 }
 

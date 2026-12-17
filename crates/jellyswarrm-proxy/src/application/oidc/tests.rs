@@ -203,7 +203,8 @@ async fn start_backend(test: &Fixture, plugin_links: Value) -> (MockServer, Serv
     Mock::given(method("GET"))
         .and(path("/Users"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"Id": "namesake-id", "Name": "Carol"}
+            {"Id": "namesake-id", "Name": "Carol"},
+            {"Id": "aaaabbbb", "Name": "Alice B"}
         ])))
         .mount(&backend)
         .await;
@@ -267,7 +268,7 @@ async fn backends_are_linked_through_the_sso_plugin_and_quick_connect() {
         }}),
     )
     .await;
-    expect_approval(&backend, "aaaa-bbbb", "alice").await;
+    expect_approval(&backend, "aaaabbbb", "alice").await;
 
     let results = test
         .sign_in
@@ -321,6 +322,27 @@ async fn without_a_plugin_link_the_same_name_is_used_only_when_allowed() {
             .link_backends(&carol, &identity("s", "carol", &[]))
             .await,
         [("media".to_string(), BackendLink::NoAccount)]
+    );
+}
+
+#[tokio::test]
+async fn a_plugin_link_to_a_deleted_user_falls_back_to_the_name() {
+    let test = fixture(config()).await;
+    let carol = test.users.create_user("carol", &"pw".into()).await.unwrap();
+    let (backend, _) = start_backend(
+        &test,
+        json!({"authentik": {
+            "OidEndpoint": "https://auth.example.com/",
+            "CanonicalLinks": {"carol": "dead-beef"}
+        }}),
+    )
+    .await;
+    expect_approval(&backend, "namesake-id", "Carol").await;
+    assert_eq!(
+        test.sign_in
+            .link_backends(&carol, &identity("s", "carol", &[]))
+            .await,
+        [("media".to_string(), BackendLink::Linked)]
     );
 }
 
@@ -411,7 +433,7 @@ async fn entitlements_set_library_access_and_the_picture_on_each_sign_in() {
         }}),
     )
     .await;
-    expect_approval(&backend, "aaaa-bbbb", "alice").await;
+    expect_approval(&backend, "aaaabbbb", "alice").await;
     Mock::given(method("POST"))
         .and(path("/Users/aaaabbbb/Policy"))
         .and(body_partial_json(json!({
