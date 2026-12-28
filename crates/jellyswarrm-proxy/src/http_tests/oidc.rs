@@ -122,6 +122,11 @@ async fn a_provider_sign_in_opens_a_management_session() {
         .as_str()
         .unwrap()
         .contains("/proxy/ui/oidc/login?next=/proxy/ui/oidc/web"));
+    // The bundled web client keeps this link in the current tab (web/sso-login.js).
+    assert!(branding["LoginDisclaimer"]
+        .as_str()
+        .unwrap()
+        .contains("class=\"jellyswarrm-sso "));
 
     // The web client sign-in page approves its own Quick Connect request.
     let page = client

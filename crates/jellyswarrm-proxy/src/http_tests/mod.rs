@@ -32,6 +32,7 @@ macro_rules! scenario_test {
 }
 
 mod access;
+mod assets;
 mod bodies;
 mod catalog;
 mod client_auth;

@@ -4,6 +4,7 @@ pub(crate) mod auth_keys;
 pub(crate) mod branding;
 pub(crate) mod client_routes;
 pub(crate) mod client_sessions;
+pub(crate) mod embedded;
 pub(crate) mod error;
 pub(crate) mod extractors;
 pub(crate) mod forwarding;
