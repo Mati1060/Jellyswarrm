@@ -479,3 +479,250 @@ async fn entitlements_set_library_access_and_the_picture_on_each_sign_in() {
         [("media".to_string(), BackendLink::NotAllowed)]
     );
 }
+
+const NEW: &str = "cccc";
+
+fn new_user_policy() -> Value {
+    json!({
+        "IsAdministrator": false, "IsHidden": false, "IsDisabled": false,
+        "EnableAllFolders": true, "EnabledFolders": [],
+        "EnableContentDownloading": true, "EnableRemoteAccess": true,
+        "AuthenticationProviderId": "own", "PasswordResetProviderId": "own-reset",
+        "MaxActiveSessions": 0,
+    })
+}
+
+fn template_policy() -> Value {
+    json!({
+        "IsAdministrator": true, "IsHidden": false, "IsDisabled": true,
+        "EnableAllFolders": false, "EnabledFolders": [MOVIES],
+        "EnableContentDownloading": true, "EnableRemoteAccess": true,
+        "AuthenticationProviderId": "other", "PasswordResetProviderId": "other-reset",
+        "MaxActiveSessions": 3,
+    })
+}
+
+struct NewUser {
+    outcome: BackendLink,
+    /// Requests that change the backend or connect to it, in order.
+    requests: Vec<&'static str>,
+    policies: Vec<Value>,
+    mappings: usize,
+}
+
+/// Sign a person without a backend account in. The backend remembers the
+/// policies it is sent.
+async fn sign_in_new_user(config: OidcConfig, providers: Value, policy_status: u16) -> NewUser {
+    let test = fixture(OidcConfig {
+        create_backend_users: true,
+        ..config
+    })
+    .await;
+    let erin = test.users.create_user("erin", &"pw".into()).await.unwrap();
+    let (backend, _) = start_backend(&test, providers).await;
+    let policy = Arc::new(std::sync::Mutex::new(new_user_policy()));
+    let mock = |verb: &str, route: String, response: ResponseTemplate| {
+        Mock::given(method(verb))
+            .and(path(route))
+            .respond_with(response)
+            .with_priority(1)
+    };
+    let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    mock(
+        "GET",
+        "/Users".into(),
+        ok(json!([{"Id": "dddd", "Name": "Template"}, {"Id": NEW, "Name": "erin"}])),
+    )
+    // The first lookup, before the account is created, does not find it.
+    .with_priority(2)
+    .mount(&backend)
+    .await;
+    mock(
+        "GET",
+        "/Users".into(),
+        ok(json!([{"Id": "dddd", "Name": "Template"}])),
+    )
+    .up_to_n_times(1)
+    .mount(&backend)
+    .await;
+    mock(
+        "POST",
+        "/Users/New".into(),
+        ok(json!({"Id": NEW, "Name": "erin"})),
+    )
+    .mount(&backend)
+    .await;
+    mock(
+        "GET",
+        "/Users/dddd".into(),
+        ok(json!({"Id": "dddd", "Policy": template_policy()})),
+    )
+    .mount(&backend)
+    .await;
+    let stored = policy.clone();
+    Mock::given(method("GET"))
+        .and(path(format!("/Users/{NEW}")))
+        .respond_with(move |_: &wiremock::Request| {
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"Id": NEW, "Policy": *stored.lock().unwrap()}))
+        })
+        .with_priority(1)
+        .mount(&backend)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/Users/{NEW}/Policy")))
+        .respond_with(move |request: &wiremock::Request| {
+            *policy.lock().unwrap() = request.body_json().unwrap();
+            ResponseTemplate::new(policy_status)
+        })
+        .mount(&backend)
+        .await;
+    mock(
+        "DELETE",
+        format!("/Users/{NEW}"),
+        ResponseTemplate::new(204),
+    )
+    .mount(&backend)
+    .await;
+    mock("POST", "/QuickConnect/Authorize".into(), ok(json!(true)))
+        .mount(&backend)
+        .await;
+    mock(
+        "POST",
+        "/Users/AuthenticateWithQuickConnect".into(),
+        ok(json!({"AccessToken": "user-token", "User": {"Id": NEW, "Name": "erin"}})),
+    )
+    .mount(&backend)
+    .await;
+
+    let mut results = test
+        .sign_in
+        .link_backends(&erin, &identity("s", "erin", &["movies"]))
+        .await;
+    let mut requests = Vec::new();
+    let mut policies = Vec::new();
+    for request in backend.received_requests().await.unwrap() {
+        match (request.method.as_str(), request.url.path()) {
+            ("POST", "/Users/New") => requests.push("create"),
+            ("POST", "/Users/cccc/Policy") => {
+                requests.push("policy");
+                policies.push(request.body_json().unwrap());
+            }
+            ("DELETE", "/Users/cccc") => requests.push("delete"),
+            (_, "/QuickConnect/Enabled") => requests.push("quick connect"),
+            _ => {}
+        }
+    }
+    NewUser {
+        outcome: results.remove(0).1,
+        requests,
+        policies,
+        mappings: test
+            .users
+            .list_server_mappings(&erin.id)
+            .await
+            .unwrap()
+            .len(),
+    }
+}
+
+fn plugin_rules() -> Value {
+    json!({"authentik": {
+        "OidEndpoint": "https://auth.example.com",
+        "EnableAuthorization": true,
+        "EnableFolderRoles": true,
+        "FolderRoleMapping": [{"Role": "movies", "Folders": [MOVIES]}],
+    }})
+}
+
+fn without_plugin_access() -> OidcConfig {
+    OidcConfig {
+        apply_plugin_access: false,
+        // Rights here give none on the backends.
+        admin_roles: vec!["movies".into()],
+        ..config()
+    }
+}
+
+#[tokio::test]
+async fn new_backend_accounts_are_restricted_before_they_are_connected() {
+    let new = sign_in_new_user(without_plugin_access(), plugin_rules(), 204).await;
+    assert_eq!(new.outcome, BackendLink::Linked);
+    assert_eq!(new.requests, ["create", "policy", "quick connect"]);
+    assert_eq!(new.mappings, 1);
+    let policy = &new.policies[0];
+    for right in [
+        "IsAdministrator",
+        "EnableAllFolders",
+        "EnableContentDownloading",
+        "EnableContentDeletion",
+        "EnableLiveTvAccess",
+        "EnableLiveTvManagement",
+        "EnableSubtitleManagement",
+        "EnableCollectionManagement",
+        "EnablePublicSharing",
+        "EnableRemoteControlOfOtherUsers",
+        "EnableSharedDeviceControl",
+    ] {
+        assert_eq!(policy[right], false, "{right}");
+    }
+    for right in ["IsHidden", "EnableMediaPlayback", "EnableRemoteAccess"] {
+        assert_eq!(policy[right], true, "{right}");
+    }
+    assert_eq!(policy["EnabledFolders"], json!([]));
+    assert_eq!(policy["EnableContentDeletionFromFolders"], json!([]));
+    // The rest of the policy is sent back as it was.
+    assert_eq!(policy["AuthenticationProviderId"], "own");
+    assert_eq!(policy["MaxActiveSessions"], 0);
+}
+
+#[tokio::test]
+async fn new_backend_accounts_copy_the_template_user() {
+    let config = OidcConfig {
+        backend_user_template: "template".into(),
+        ..without_plugin_access()
+    };
+    let new = sign_in_new_user(config, json!({}), 204).await;
+    assert_eq!(new.outcome, BackendLink::Linked);
+    assert_eq!(new.requests, ["create", "policy", "quick connect"]);
+    let mut expected = template_policy();
+    expected["AuthenticationProviderId"] = "own".into();
+    expected["PasswordResetProviderId"] = "own-reset".into();
+    expected["IsAdministrator"] = false.into();
+    expected["IsDisabled"] = false.into();
+    expected["IsHidden"] = true.into();
+    assert_eq!(new.policies, [expected]);
+}
+
+#[tokio::test]
+async fn new_backend_accounts_that_cannot_be_limited_are_deleted() {
+    for (template, status, expected) in [
+        // No such user, and the new account itself.
+        ("nobody", 204, vec!["create", "delete"]),
+        ("erin", 204, vec!["create", "delete"]),
+        ("", 500, vec!["create", "policy", "delete"]),
+    ] {
+        let config = OidcConfig {
+            backend_user_template: template.into(),
+            ..without_plugin_access()
+        };
+        let new = sign_in_new_user(config, json!({}), status).await;
+        assert!(matches!(new.outcome, BackendLink::Failed(_)), "{template}");
+        assert_eq!(new.requests, expected, "{template}");
+        assert_eq!(new.mappings, 0, "{template}");
+    }
+}
+
+#[tokio::test]
+async fn plugin_folders_are_applied_on_top_of_the_base_policy() {
+    let new = sign_in_new_user(config(), plugin_rules(), 204).await;
+    assert_eq!(new.outcome, BackendLink::Linked);
+    assert_eq!(
+        new.requests,
+        ["create", "policy", "policy", "quick connect"]
+    );
+    assert_eq!(new.policies[0]["EnabledFolders"], json!([]));
+    assert_eq!(new.policies[1]["EnabledFolders"], json!([MOVIES]));
+    assert_eq!(new.policies[1]["EnableAllFolders"], false);
+    assert_eq!(new.policies[1]["EnableContentDownloading"], false);
+}

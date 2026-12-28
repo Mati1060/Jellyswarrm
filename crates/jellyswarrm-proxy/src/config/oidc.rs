@@ -1,7 +1,7 @@
 //! OpenID Connect settings for the management UI sign-in. Read once at startup;
 //! changes take effect after a restart.
 use serde::{Deserialize, Deserializer, Serialize};
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 /// `[oidc]` in `jellyswarrm.toml`, or `JELLYSWARRM_OIDC__<KEY>` variables.
 /// OIDC is enabled when `issuer_url` and `client_id` are set.
@@ -56,6 +56,10 @@ pub(crate) struct OidcConfig {
     /// Create missing backend accounts while linking.
     #[serde(default, deserialize_with = "flag")]
     pub(crate) create_backend_users: bool,
+    /// The backend user whose policy (libraries and permissions) new accounts
+    /// copy. When empty they start without libraries.
+    #[serde(default)]
+    pub(crate) backend_user_template: String,
     /// The claim holding a profile picture URL, set on every linked server
     /// at each sign-in. Empty turns this off.
     #[serde(default = "default_picture_claim")]
@@ -66,6 +70,10 @@ pub(crate) struct OidcConfig {
     /// so a broken provider cannot lock the administrator out.
     #[serde(default, deserialize_with = "flag")]
     pub(crate) disable_password_login: bool,
+    /// `backend_user_template` for single servers, by server name. An empty
+    /// value means no template there.
+    #[serde(default)]
+    pub(crate) backend_user_templates: BTreeMap<String, String>,
 }
 
 impl Default for OidcConfig {
@@ -85,9 +93,11 @@ impl Default for OidcConfig {
             link_by_name: true,
             apply_plugin_access: true,
             create_backend_users: false,
+            backend_user_template: String::new(),
             picture_claim: default_picture_claim(),
             button_label: default_button_label(),
             disable_password_login: false,
+            backend_user_templates: BTreeMap::new(),
         }
     }
 }
@@ -95,6 +105,18 @@ impl Default for OidcConfig {
 impl OidcConfig {
     pub(crate) fn is_enabled(&self) -> bool {
         !self.issuer_url.trim().is_empty() && !self.client_id.trim().is_empty()
+    }
+
+    /// The template user for new accounts on this server, if any.
+    pub(crate) fn backend_template(&self, server: &str) -> Option<&str> {
+        // Environment variable names reach us in lowercase.
+        let template = self
+            .backend_user_templates
+            .iter()
+            .find(|(name, _)| name.trim().to_lowercase() == server.trim().to_lowercase())
+            .map_or(&self.backend_user_template, |(_, template)| template)
+            .trim();
+        (!template.is_empty()).then_some(template)
     }
 }
 
@@ -118,6 +140,8 @@ impl fmt::Debug for OidcConfig {
             .field("link_by_name", &self.link_by_name)
             .field("apply_plugin_access", &self.apply_plugin_access)
             .field("create_backend_users", &self.create_backend_users)
+            .field("backend_user_template", &self.backend_user_template)
+            .field("backend_user_templates", &self.backend_user_templates)
             .field("picture_claim", &self.picture_claim)
             .field("button_label", &self.button_label)
             .field("disable_password_login", &self.disable_password_login)
@@ -225,6 +249,19 @@ mod tests {
         assert_eq!(config.allowed_roles, ["jellyfin-users", "jellyfin-admins"]);
         assert!(config.auto_create_users);
         assert!(!config.link_by_name);
+    }
+
+    #[test]
+    fn templates_can_differ_per_server() {
+        let mut config = OidcConfig::default();
+        assert_eq!(config.backend_template("Media"), None);
+        config.backend_user_template = "template".into();
+        config.backend_user_templates = [("media", "movies-only"), ("plain", "")]
+            .map(|(k, v)| (k.into(), v.into()))
+            .into();
+        assert_eq!(config.backend_template("Media"), Some("movies-only"));
+        assert_eq!(config.backend_template("plain"), None);
+        assert_eq!(config.backend_template("other"), Some("template"));
     }
 
     #[test]

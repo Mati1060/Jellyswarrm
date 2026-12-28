@@ -11,7 +11,7 @@ use std::{sync::Arc, time::Duration};
 
 use jellyfin_api::{ClientInfo, JellyfinClient};
 use serde_json::Value;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::{
     auth::{
@@ -255,7 +255,7 @@ impl OidcSignIn {
             return linked;
         }
         let admin = match self.admin_client(server, key).await {
-            Ok(Some(admin)) => admin,
+            Ok(Some(admin)) => Arc::new(admin),
             Ok(None) if mapping.is_some() => return linked,
             Ok(None) => return BackendLink::NoAdministrator,
             Err(error) => return BackendLink::Failed(error),
@@ -301,7 +301,15 @@ impl OidcSignIn {
                 }
             },
             None => match self
-                .link_backend(&admin, server, user, username, providers.as_ref(), key)
+                .link_backend(
+                    &admin,
+                    server,
+                    user,
+                    username,
+                    providers.as_ref(),
+                    access.as_ref(),
+                    key,
+                )
                 .await
             {
                 Ok((id, created)) => (Some(id), created),
@@ -311,8 +319,9 @@ impl OidcSignIn {
         let Some(remote_id) = remote_id else {
             return linked;
         };
-        if let Some(access) = &access {
-            if let Err(error) = apply_access(&admin, &remote_id, access, new_user).await {
+        // A new account got its access before it was connected.
+        if let Some(access) = access.as_ref().filter(|_| !new_user) {
+            if let Err(error) = apply_access(&admin, &remote_id, access, false).await {
                 warn!(
                     "Could not apply library access for {username} on {}: {error}",
                     server.name
@@ -358,31 +367,39 @@ impl OidcSignIn {
 
     /// Connect the user's account on this backend. Returns its backend ID and
     /// whether the account was created.
+    #[allow(clippy::too_many_arguments)]
     async fn link_backend(
         &self,
-        admin_client: &JellyfinClient,
+        admin_client: &Arc<JellyfinClient>,
         server: &Server,
         user: &LocalUser,
         username: &str,
         providers: Option<&Value>,
+        access: Option<&plugin::PluginAccess>,
         key: &HashedPassword,
     ) -> Result<(String, bool), BackendLink> {
-        let failed = |what: &str, error: &dyn std::fmt::Display| {
-            BackendLink::Failed(format!("{what}: {error}"))
-        };
         let (remote_id, created) = match self
             .find_backend_user(admin_client, username, providers)
             .await
         {
             Ok(Some(id)) => (id, false),
             Ok(None) if self.provider.config().create_backend_users => {
-                // Never passwordless: an empty password would let anyone in.
-                let password = format!("{}{}", generate_token(), generate_token());
-                match admin_client.create_user(username, Some(&password)).await {
-                    Ok(created) => {
-                        info!("Created {username} on {} for OIDC sign-in", server.name);
-                        (created.id, true)
-                    }
+                let account = NewAccount {
+                    username: username.to_owned(),
+                    server: server.name.clone(),
+                    template: self
+                        .provider
+                        .config()
+                        .backend_template(&server.name)
+                        .map(str::to_owned),
+                    access: access.cloned(),
+                };
+                // In a task of its own, so that a closed browser tab or the link
+                // timeout can't stop between creating the account and limiting it.
+                let created = tokio::spawn(account.create(admin_client.clone())).await;
+                match created {
+                    Ok(Ok(id)) => (id, true),
+                    Ok(Err(outcome)) => return Err(outcome),
                     Err(error) => return Err(failed("creating account", &error)),
                 }
             }
@@ -472,6 +489,89 @@ impl OidcSignIn {
     }
 }
 
+fn failed(what: &str, error: &dyn std::fmt::Display) -> BackendLink {
+    BackendLink::Failed(format!("{what}: {error}"))
+}
+
+/// A backend account to create for someone who has none.
+struct NewAccount {
+    username: String,
+    server: String,
+    /// The backend user whose policy it gets, instead of the restricted one.
+    template: Option<String>,
+    /// The SSO plugin's rules, applied on top.
+    access: Option<plugin::PluginAccess>,
+}
+
+impl NewAccount {
+    /// Create and limit the account. One that can't be limited is deleted again,
+    /// because Jellyfin gives new accounts every library.
+    async fn create(self, admin: Arc<JellyfinClient>) -> Result<String, BackendLink> {
+        let Self {
+            username, server, ..
+        } = &self;
+        // Never passwordless: an empty password would let anyone in.
+        let password = format!("{}{}", generate_token(), generate_token());
+        let id = admin
+            .create_user(username, Some(&password))
+            .await
+            .map_err(|error| failed("creating account", &error))?
+            .id;
+        if let Err(reason) = self.limit(&admin, &id).await {
+            if let Err(error) = admin.delete_user(&id).await {
+                error!(
+                    "{username} on {server} still has Jellyfin's default rights, and could not be deleted: {error}"
+                );
+            }
+            return Err(failed("limiting the new account", &reason));
+        }
+        let policy = match self.template {
+            Some(_) => "template",
+            None => "restricted",
+        };
+        info!("Created {username} on {server} with {policy} policy");
+        Ok(id)
+    }
+
+    async fn limit(&self, admin: &JellyfinClient, id: &str) -> Result<(), String> {
+        let read = |error| format!("reading policy: {error}");
+        let write = |error| format!("writing policy: {error}");
+        let mut policy = user_policy(admin, id).await.map_err(read)?;
+        match &self.template {
+            Some(name) => {
+                let template = find_by_name(admin, name)
+                    .await
+                    .map_err(|error| format!("finding template user {name}: {error}"))?
+                    // The new account can't be its own template.
+                    .filter(|template| !same_backend_id(template, id))
+                    .ok_or_else(|| format!("there is no template user {name}"))?;
+                let template = user_policy(admin, &template).await.map_err(read)?;
+                policy = base_policy::from_template(&template, &policy);
+            }
+            None => base_policy::restrict(&mut policy),
+        }
+        admin
+            .update_user_policy(id, &Value::Object(policy))
+            .await
+            .map_err(write)?;
+        if let Some(access) = &self.access {
+            apply_access(admin, id, access, true).await.map_err(write)?;
+        }
+        Ok(())
+    }
+}
+
+async fn user_policy(
+    admin: &JellyfinClient,
+    id: &str,
+) -> Result<serde_json::Map<String, Value>, jellyfin_api::error::Error> {
+    let user = admin.get_user_json(id).await?;
+    user.get("Policy")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| jellyfin_api::error::Error::InvalidResponse("the user has no policy".into()))
+}
+
 /// Write the plugin's access rules into the backend user's policy.
 async fn apply_access(
     admin: &JellyfinClient,
@@ -479,10 +579,7 @@ async fn apply_access(
     access: &plugin::PluginAccess,
     new_user: bool,
 ) -> Result<(), jellyfin_api::error::Error> {
-    let user = admin.get_user_json(remote_id).await?;
-    let Some(mut policy) = user.get("Policy").and_then(Value::as_object).cloned() else {
-        return Ok(());
-    };
+    let mut policy = user_policy(admin, remote_id).await?;
     if plugin::apply(&mut policy, access, new_user) {
         admin
             .update_user_policy(remote_id, &Value::Object(policy))
@@ -556,6 +653,7 @@ pub(crate) fn sso_plugin_link(providers: &Value, issuer: &str, username: &str) -
         .map(String::from)
 }
 
+mod base_policy;
 mod plugin;
 
 #[cfg(test)]

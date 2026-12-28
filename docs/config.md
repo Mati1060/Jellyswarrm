@@ -90,7 +90,9 @@ With environment variables, use a double underscore for the section, for example
 | `link_backends` | `true` | Connect the user's existing accounts on every server after sign-in. See below. |
 | `link_by_name` | `true` | When the SSO plugin has no link for the user on a server, use the server account with the same name. The plugin itself does the same. |
 | `apply_plugin_access` | `true` | On servers with the SSO plugin, apply the plugin's role rules (allowed roles, admin roles, library folders per role, Live TV) at each sign-in, as the plugin does. See below. |
-| `create_backend_users` | `false` | Create missing accounts on servers while linking. |
+| `create_backend_users` | `false` | Create missing accounts on servers while linking. New accounts get the policy of `backend_user_template`, or without one a restricted policy: no libraries, downloads or Live TV until the server's administrator grants them (or `apply_plugin_access` does). They are never administrators. |
+| `backend_user_template` | empty | Name of a user on the servers whose policy (libraries and permissions) new accounts copy. On a server without this user, no account is created. |
+| `backend_user_templates` | `{}` | A different template user for single servers, by server name, such as `{ "Media" = "movies-only" }` or `JELLYSWARRM_OIDC__BACKEND_USER_TEMPLATES__MEDIA`. An empty name means the restricted policy on that server. |
 | `picture_claim` | `picture` | Claim with a profile picture URL. The picture (PNG, JPEG, GIF, WebP or BMP, up to 5 MiB) is set on every connected server at each sign-in. Empty turns this off. |
 | `button_label` | `Sign in with SSO` | Text of the sign-in button. |
 | `disable_password_login` | `false` | Hide the password form. Open `/ui/login?local=1` to show it anyway, so a broken provider can't lock the administrator out. |

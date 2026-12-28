@@ -731,12 +731,19 @@ mod tests {
             ("JELLYSWARRM_OIDC__ROLES_CLAIM", "entitlements"),
             ("JELLYSWARRM_OIDC__ADMIN_ROLES", "jellyfin-admins"),
             ("JELLYSWARRM_OIDC__AUTO_CREATE_USERS", "true"),
+            ("JELLYSWARRM_OIDC__BACKEND_USER_TEMPLATE", "template"),
+            (
+                "JELLYSWARRM_OIDC__BACKEND_USER_TEMPLATES__REOGAN",
+                "movies-only",
+            ),
         ]);
         let oidc = config.oidc.unwrap();
         assert!(oidc.is_enabled());
         assert_eq!(oidc.roles_claim, "entitlements");
         assert_eq!(oidc.admin_roles, ["jellyfin-admins"]);
         assert!(oidc.auto_create_users);
+        assert_eq!(oidc.backend_template("Reogan"), Some("movies-only"));
+        assert_eq!(oidc.backend_template("Other"), Some("template"));
         assert!(from_environment(&[]).oidc.is_none());
     }
 
