@@ -69,7 +69,7 @@ pub(crate) async fn handle_branding(
         .map(|label| label.to_string())
         .unwrap_or_default();
         message = format!(
-            "<a href=\"{}\" class=\"raised button-submit block emby-button\" style=\"display:block;text-align:center;text-decoration:none;margin:0 0 1.5em\">{label}</a>{message}",
+            "<a href=\"{}\" class=\"jellyswarrm-sso raised button-submit block emby-button\" style=\"display:block;text-align:center;text-decoration:none;margin:0 0 1.5em\">{label}</a>{message}",
             crate::ui::web_client_sign_in_url(&management.paths),
         );
     }

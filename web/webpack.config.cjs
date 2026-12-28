@@ -2,6 +2,7 @@
 const config = require('../ui/webpack.prod.js');
 config.entry['main.jellyfin'] = [
     config.entry['main.jellyfin'],
-    require.resolve('./library-refresh.js')
+    require.resolve('./library-refresh.js'),
+    require.resolve('./sso-login.js')
 ];
 module.exports = config;
