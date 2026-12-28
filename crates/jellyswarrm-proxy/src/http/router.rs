@@ -49,7 +49,8 @@ pub(crate) fn build_router(
     // (and a session-store read when a browser also holds a UI cookie).
     let ui = crate::ui::ui_routes()
         .layer(MessagesManagerLayer)
-        .layer(auth_layer);
+        .layer(auth_layer)
+        .layer(super::embedded::compression_layer());
     let app = routes()
         .nest(&format!("/{}", startup.ui_route), ui)
         .layer(

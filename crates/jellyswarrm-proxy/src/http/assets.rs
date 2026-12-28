@@ -1,4 +1,5 @@
 //! Serve embedded web assets and the root index, preserving exact `/web` lookup semantics.
+use super::embedded::{self, CachePolicy};
 use crate::servers::ServerStorageService;
 use axum::{
     body::Body,
@@ -49,7 +50,7 @@ pub(crate) static JELLYFIN_UI_VERSION: LazyLock<Option<JellyfinUiVersion>> =
 
 pub(super) async fn index_handler(
     State(state): State<Arc<ServerStorageService>>,
-    _req: Request,
+    req: Request,
 ) -> Result<Response<Body>, StatusCode> {
     let servers = state.list_servers().await.map_err(|e| {
         error!("Failed to list servers: {}", e);
@@ -68,19 +69,19 @@ pub(super) async fn index_handler(
             })?)
     } else {
         // Servers exist, return the index.html page
-        if let Some(content) = Asset::get("index.html") {
-            Ok(Response::builder()
-                .header("Content-Type", "text/html")
-                .body(Body::from(content.data.into_owned()))
-                .map_err(|e| {
-                    error!("Failed to build index response: {}", e);
-                    StatusCode::INTERNAL_SERVER_ERROR
-                })?)
-        } else {
+        let Some(content) = Asset::get("index.html") else {
             // Fallback if index.html is not found in assets
             error!("index.html not found in static assets");
-            Err(StatusCode::NOT_FOUND)
-        }
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let response = embedded::respond(
+            content,
+            "index.html",
+            CachePolicy::Revalidate,
+            req.method(),
+            req.headers(),
+        );
+        Ok(embedded::compress(req.headers(), response).await)
     }
 }
 
@@ -106,31 +107,93 @@ fn normalize_asset_lookup_path(path: &str) -> String {
     }
 }
 
-pub(super) fn serve(req: &Request) -> Option<Result<Response<Body>, StatusCode>> {
+/// Webpack puts a content hash either in the file name (`73.<hash>.chunk.js`) or,
+/// for the entry scripts, in the query that `index.html` adds to them
+/// (`runtime.bundle.js?<hash>`). The query is only trusted when this build's own
+/// `index.html` uses it: during a rolling upgrade another version's hash can arrive
+/// here, and must not pin this version's file.
+fn cache_policy(path: &str, query: Option<&str>, index: &str) -> CachePolicy {
+    let is_hash = |part: &str| part.len() == 20 && part.bytes().all(|b| b.is_ascii_hexdigit());
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let named_by_hash = name.split('.').skip(1).any(is_hash);
+    let queried_by_hash =
+        || query.is_some_and(|query| is_hash(query) && index.contains(&format!("{path}?{query}")));
+    if named_by_hash || queried_by_hash() {
+        CachePolicy::Immutable
+    } else {
+        CachePolicy::Revalidate
+    }
+}
+
+/// The embedded file a request names, if any.
+pub(super) fn serve(req: &Request) -> Option<Response<Body>> {
     // check if a resource was requested
     let path = req.uri().path();
     debug!("Using generic processing for path: {}", path);
-    let path = if let Some(path) = path.strip_prefix('/') {
-        path
-    } else {
-        path
-    };
+    let path = path.strip_prefix('/').unwrap_or(path);
     let path = if path.is_empty() { "index.html" } else { path };
     let decoded_path = normalize_asset_lookup_path(&percent_decode_str(path).decode_utf8_lossy());
-    if let Some(content) = Asset::get(&decoded_path) {
-        let mime = mime_guess::from_path(&decoded_path).first_or_octet_stream();
-        return Some(
-            Response::builder()
-                .header("Content-Type", mime.as_ref())
-                .body(Body::from(content.data.into_owned()))
-                .map_err(|e| {
-                    error!("Failed to build static asset response: {}", e);
-                    StatusCode::INTERNAL_SERVER_ERROR
-                }),
-        );
+    let content = Asset::get(&decoded_path)?;
+    let query = req.uri().query();
+    let index = query.and_then(|_| Asset::get("index.html"));
+    let index = index
+        .as_ref()
+        .map(|index| String::from_utf8_lossy(&index.data));
+    let policy = cache_policy(&decoded_path, query, index.as_deref().unwrap_or_default());
+    Some(embedded::respond(
+        content,
+        &decoded_path,
+        policy,
+        req.method(),
+        req.headers(),
+    ))
+}
+
+#[cfg(test)]
+mod cache_policy_tests {
+    use super::{cache_policy, CachePolicy};
+
+    const INDEX: &str = r#"<script defer src="runtime.bundle.js?9b005073309e735e543f"></script>"#;
+
+    #[test]
+    fn content_hashed_urls_are_immutable() {
+        for (path, query) in [
+            ("runtime.bundle.js", Some("9b005073309e735e543f")),
+            ("73.f5cd7b617bcb047bfaa4.chunk.js", None),
+            ("main.jellyfin.f5cd7b617bcb047bfaa4.css", None),
+            ("fonts/noto-sans.f5cd7b617bcb047bfaa4.woff2", None),
+        ] {
+            assert_eq!(
+                cache_policy(path, query, INDEX),
+                CachePolicy::Immutable,
+                "{path}"
+            );
+        }
     }
 
-    None
+    #[test]
+    fn other_urls_are_revalidated() {
+        for (path, query) in [
+            ("index.html", None),
+            ("config.json", None),
+            ("serviceworker.js", None),
+            ("runtime.bundle.js", None),
+            // Another build's hash, and queries that are no hash.
+            ("runtime.bundle.js", Some("00000000000000000000")),
+            ("runtime.bundle.js", Some("v=1")),
+            ("config.json", Some("9b005073309e735e543f")),
+            ("themes/dark/theme.css", None),
+            // Hash-like, but not a separate part of the name.
+            ("f5cd7b617bcb047bfaa4", None),
+            ("f5cd7b617bcb047bfaa4/config.json", None),
+        ] {
+            assert_eq!(
+                cache_policy(path, query, INDEX),
+                CachePolicy::Revalidate,
+                "{path}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

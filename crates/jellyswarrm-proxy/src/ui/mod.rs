@@ -1,7 +1,7 @@
 //! Serve the management UI, composing administrative and authenticated-user routes.
 use axum::{
-    body::Body,
     extract::Path,
+    http::{HeaderMap, Method},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -12,7 +12,10 @@ use hyper::StatusCode;
 use rust_embed::RustEmbed;
 
 use crate::{
-    http::state::AppState,
+    http::{
+        embedded::{self, CachePolicy},
+        state::AppState,
+    },
     ui::auth::{AuthenticatedUser, UserRole},
 };
 
@@ -51,15 +54,15 @@ async fn require_admin(
     }
 }
 
-async fn resource_handler(Path(path): Path<String>) -> impl IntoResponse {
-    if let Some(file) = Resources::get(&path) {
-        let mime = mime_guess::from_path(path).first_or_octet_stream();
-        Ok(Response::builder()
-            .header("Content-Type", mime.as_ref())
-            .body(Body::from(file.data.into_owned()))
-            .unwrap())
-    } else {
-        Err(StatusCode::NOT_FOUND)
+async fn resource_handler(
+    Path(path): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    match Resources::get(&path) {
+        // These names carry no hash, so an upgrade can change the content behind them.
+        Some(file) => embedded::respond(file, &path, CachePolicy::Revalidate, &method, &headers),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

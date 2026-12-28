@@ -29,7 +29,7 @@ pub(crate) async fn forward(
     }
     let response_profile = ResponseProcessingProfile::for_proxy_request(req.method(), path);
     if let Some(response) = super::assets::serve(&req) {
-        return Ok(response.unwrap_or_else(IntoResponse::into_response));
+        return Ok(super::embedded::compress(req.headers(), response).await);
     }
     // Without a token only well-known anonymous endpoints may reach a backend;
     // anything else (scanner probes, unknown paths) is answered locally (#224).
